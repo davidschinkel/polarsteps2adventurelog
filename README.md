@@ -62,6 +62,25 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
 Never commit the state file or your API key — the repo's `.gitignore` excludes the
 default state file, and the key is only read from argv/env.
 
+## Troubleshooting
+
+**WorldTravel shows no visited countries.** AdventureLog derives country/region/city from
+reverse geocoding. It is queued as a background job when a location is saved; this tool
+creates each step's visit via `POST /api/visits/`, which runs the geocoding synchronously.
+If the background job never ran (e.g. no worker) and locations have no country, re-run the
+lookup for all unresolved locations:
+
+```bash
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --regeocode
+```
+
+**Images appear broken (URLs point at `http://127.0.0.1:8000/media/...`).** AdventureLog
+builds media URLs from the `PUBLIC_URL` env var (default `http://127.0.0.1:8000`) and serves
+`/media/` through nginx's `X-Accel-Redirect: /protectedMedia/` in production. So on the
+server set `PUBLIC_URL=https://your-public-host` and expose the instance through the
+all-in-one image's nginx entrypoint — pointing a proxy straight at the backend/frontend
+port leaves media responses empty.
+
 ## Notes / limitations
 
 - Polarsteps weather (condition/temperature) has no counterpart on an AdventureLog

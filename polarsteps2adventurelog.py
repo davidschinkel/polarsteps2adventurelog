@@ -214,12 +214,6 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
             "name": step_name,
             "description": (step.get("description") or "").strip() or None,
             "collections": [coll_id],
-            "visits": [{
-                "start_date": iso(start) if start else None,
-                "end_date": iso(end) if end else None,
-                "timezone": step_tz_name,
-                "notes": f"Imported from Polarsteps (step {step['id']})",
-            }],
         }
         if loc.get("lat") is not None and loc.get("lon") is not None:
             loc_body["latitude"] = loc["lat"]
@@ -229,14 +223,25 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
             loc_body["location"] = full_detail[:200]
 
         if args.dry_run:
+            visit_start = iso(start) if start else None
             print(f"  [dry-run] POST /api/locations/ name={step_name!r} "
                   f"lat={loc_body.get('latitude')} lon={loc_body.get('longitude')} "
-                  f"visit={loc_body['visits'][0]['start_date']}")
+                  f"then POST /api/visits/ start={visit_start}")
             continue
         location = client.request("POST", "/api/locations/", json_body=loc_body)
         loc_id = location["id"]
-        visits = location.get("visits") or []
-        visit_id = visits[0]["id"] if visits else None
+        # Create the visit via its own endpoint: VisitViewSet.perform_create runs
+        # geocode_and_assign_location synchronously, which fills country/region/city
+        # (WorldTravel) and marks them visited. Embedding the visit in the location
+        # create only queues a background job that may never run.
+        visit = client.request("POST", "/api/visits/", json_body={
+            "location": loc_id,
+            "start_date": iso(start) if start else None,
+            "end_date": iso(end) if end else None,
+            "timezone": step_tz_name,
+            "notes": f"Imported from Polarsteps (step {step['id']})",
+        })
+        visit_id = visit["id"] if visit else None
         trip_state["steps"][str(step["id"])] = {"location_id": loc_id, "visit_id": visit_id}
         save_state(args)
         step_to_location[step["id"]] = loc_id
@@ -327,6 +332,37 @@ def save_state(args):
     os.replace(tmp, args.state_file)
 
 
+def regeocode_all(client, args):
+    """Re-run reverse geocoding for every location that has no country yet.
+
+    AdventureLog fills country/region/city (WorldTravel) from a background job queued
+    on location save, or synchronously when a visit is created/updated. If that job never
+    ran (e.g. no worker), PATCHing any visit of the location re-triggers the lookup.
+    """
+    locations = client.request("GET", "/api/locations/?page_size=1000")
+    locations = locations.get("results", []) if isinstance(locations, dict) else locations
+    visits = client.request("GET", "/api/visits/?page_size=1000")
+    visits = visits.get("results", []) if isinstance(visits, dict) else visits
+    by_location = {}
+    for v in visits:
+        by_location.setdefault(v.get("location"), []).append(v)
+
+    fixed = already = 0
+    for loc in locations:
+        if loc.get("country"):
+            already += 1
+            continue
+        vs = by_location.get(loc["id"]) or []
+        if not vs:
+            print(f"  [warn] no visit for location {loc['name']!r} — cannot trigger geocode")
+            continue
+        client.request("PATCH", f"/api/visits/{vs[0]['id']}", json_body={"notes": vs[0].get("notes")})
+        fixed += 1
+        print(f"  regeocoded {loc['name']!r}")
+        time.sleep(1.1)  # be nice to the OSM reverse geocoder
+    print(f"regeocode done: {fixed} fixed, {already} already resolved, {len(locations)} locations total")
+
+
 def main():
     p = argparse.ArgumentParser(
         description="Import a Polarsteps user_data export into AdventureLog via the REST API.")
@@ -342,6 +378,9 @@ def main():
     p.add_argument("--skip-media", action="store_true", help="do not upload photos")
     p.add_argument("--skip-itinerary", action="store_true", help="do not place steps on trip days")
     p.add_argument("--force", action="store_true", help="re-import even if the state file has entries")
+    p.add_argument("--regeocode", action="store_true",
+                   help="do not import; re-run reverse geocoding (WorldTravel country/region/city) "
+                        "for all locations that lack a country, by re-saving one of their visits")
     p.add_argument("--dry-run", action="store_true", help="print planned API calls without sending writes")
     p.add_argument("--state-file", default=DEFAULT_STATE_FILE,
                    help=f"state file for idempotent re-runs (default: {DEFAULT_STATE_FILE})")
@@ -360,6 +399,10 @@ def main():
     if not args.dry_run:
         account = client.request("GET", "/api/account/")
         print(f"connected to {args.url} as {account['user']['username']}")
+
+    if args.regeocode:
+        regeocode_all(client, args)
+        return
 
     trips = find_trips(args.export_dir)
     if args.trips:
