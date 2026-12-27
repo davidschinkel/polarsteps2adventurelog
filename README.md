@@ -10,7 +10,7 @@ For every trip in the Polarsteps `user_data` export it creates in AdventureLog:
 | Polarsteps | AdventureLog | API call |
 |---|---|---|
 | trip (`trip/<name>/trip.json`) | trip (collection, `type: "trip"`) with start/end date, timezone, summary | `POST /api/collections/` |
-| step (`all_steps[]`) | location with lat/lon, description and a **visit** at the step's start time | `POST /api/locations/` (visit embedded) |
+| step (`all_steps[]`) | location with lat/lon, description and a **visit** at the step's start time — reusing an existing matching place if one exists (dedupe) | `POST /api/locations/check-duplicates/`, then `POST /api/locations/` or `POST /api/locations/{id}/collections/{cid}/`, then `POST /api/visits/` |
 | step day | itinerary item placing the visit on the matching trip day | `POST /api/collections/{id}/itinerary-items/` |
 | photo (`media.json` + `photos/*.jpg`) | image attached to the step's location | `POST /api/images/` (multipart) |
 | trip cover photo | primary image of the collection (best effort) | `PATCH /api/collections/{id}/` |
@@ -53,6 +53,10 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
 --skip-media              do not upload photos
 --skip-itinerary          do not place steps on the trip's days
 --force                   re-import even if the state file already has entries
+--regeocode               re-run reverse geocoding (WorldTravel) for all locations lacking a country
+--dedupe                  merge duplicate locations into one place (moves visits, day-plan
+                          entries, photos and collection memberships, then deletes the copies)
+--no-dedupe               during import, always create a new location per step
 --dry-run                 print the planned API calls without writing anything
 --state-file PATH         state file for idempotent re-runs
                           (default: .polarsteps2adventurelog-state.json)
@@ -61,6 +65,23 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
 
 Never commit the state file or your API key — the repo's `.gitignore` excludes the
 default state file, and the key is only read from argv/env.
+
+## Deduplication
+
+The same place visited on several trips (e.g. your home town at the start and end of
+every trip) should be **one** location with several visits, not N copies. The importer
+uses AdventureLog's own duplicate detection (`POST /api/locations/check-duplicates/`,
+name + distance matching) before creating a location and reuses the best match when
+found. To clean up duplicates that already exist:
+
+```bash
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --dedupe
+```
+
+`--dedupe` groups locations with the server's duplicate check and merges each group into
+the copy with the most photos/visits: visits, day-plan placements, photos (re-uploaded from
+the export) and collection memberships are moved over, then the duplicate is deleted. The
+state file is updated so re-runs stay consistent. Use `--dedupe --dry-run` to preview.
 
 ## Troubleshooting
 
