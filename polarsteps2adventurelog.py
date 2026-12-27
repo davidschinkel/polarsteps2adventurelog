@@ -577,6 +577,109 @@ def merge_duplicates(client, args):
     print("dedupe done.")
 
 
+def coalesce_visits(client, args):
+    """Merge consecutive same-place steps of a trip into one multi-day visit.
+
+    For every trip, runs of consecutive steps at the same location become a single visit:
+    start = first step's start, end = next different step's start (or trip end), and all
+    notes (visit notes + step descriptions) are concatenated. The day-plan entry becomes
+    one item with span_end_index. Runs are per trip, so the same place visited on
+    different trips stays separate visits.
+    """
+    state = args._state
+    merges = state.get("merges", {})
+    for trip_dir, tstate in state.get("trips", {}).items():
+        trip_path = os.path.join(args.export_dir, "trip", trip_dir, "trip.json")
+        if not os.path.isfile(trip_path):
+            print(f"[warn] no export for {trip_dir} — skipped")
+            continue
+        trip = load_json(trip_path)
+        tz_name = trip.get("timezone_id") or "UTC"
+        tz = ZoneInfo(tz_name)
+        coll_id = tstate.get("collection_id")
+        if not coll_id:
+            continue
+        steps = sorted(trip["all_steps"], key=lambda s: s.get("start_time") or 0)
+
+        def canon_loc(step):
+            e = tstate["steps"].get(str(step["id"]))
+            if not e:
+                return None
+            return merges.get(e["location_id"], e["location_id"])
+
+        runs = []
+        for s in steps:
+            loc = canon_loc(s)
+            if loc is None:
+                continue
+            if runs and runs[-1]["loc"] == loc:
+                runs[-1]["steps"].append(s)
+            else:
+                runs.append({"loc": loc, "steps": [s]})
+
+        items = client.request("GET", f"/api/collections/{coll_id}/itinerary-items")
+        items = items if isinstance(items, list) else items.get("results", [])
+
+        for idx, run in enumerate(runs):
+            run_steps = run["steps"]
+            if len(run_steps) < 2:
+                continue
+            entry = [tstate["steps"].get(str(s["id"])) for s in run_steps]
+            visit_ids = [e["visit_id"] for e in entry if e and e.get("visit_id")]
+            if len(visit_ids) < 2:
+                continue
+            loc_id = run["loc"]
+            start_epoch = run_steps[0]["start_time"]
+            end_epoch = runs[idx + 1]["steps"][0]["start_time"] if idx + 1 < len(runs) else trip["end_date"]
+
+            note_lines = []
+            for vid in visit_ids:
+                v = client.request("GET", f"/api/visits/{vid}")
+                if v and v.get("notes"):
+                    note_lines.append(v["notes"])
+            for s in run_steps:
+                if (s.get("description") or "").strip():
+                    note_lines.append(s["description"].strip())
+            notes = "\n".join(note_lines) or None
+
+            first = visit_ids[0]
+            body = {
+                "start_date": iso(epoch_to_local(start_epoch, tz)),
+                "end_date": iso(epoch_to_local(end_epoch, tz)),
+                "timezone": tz_name,
+                "notes": notes,
+            }
+            first_date = epoch_to_local(start_epoch, tz).date().isoformat()
+            end_date = epoch_to_local(end_epoch, tz).date().isoformat()
+            name = run_steps[0].get("display_name") or run_steps[0].get("name")
+            print(f"[coalesce] {trip_dir}: {len(visit_ids)} visits at {name!r} "
+                  f"{first_date} .. {end_date} -> one visit {first}")
+            if args.dry_run:
+                continue
+            client.request("PATCH", f"/api/visits/{first}", json_body=body)
+            for vid in visit_ids[1:]:
+                client.request("DELETE", f"/api/visits/{vid}")
+
+            run_dates = {epoch_to_local(s["start_time"], tz).date().isoformat() for s in run_steps}
+            run_items = sorted((it for it in items
+                                if it.get("object_id") == loc_id and it.get("date") in run_dates),
+                               key=lambda it: it.get("day_index") or 0)
+            if run_items:
+                keep = run_items[0]
+                last_day = max(it.get("day_index") or 1 for it in run_items)
+                client.request("PATCH", f"/api/collections/{coll_id}/itinerary-items/{keep['id']}",
+                               json_body={"span_end_index": last_day})
+                for it in run_items[1:]:
+                    client.request("DELETE", f"/api/collections/{coll_id}/itinerary-items/{it['id']}")
+
+            for s in run_steps:
+                e = tstate["steps"].get(str(s["id"]))
+                if e:
+                    e["visit_id"] = first
+            save_state(args)
+    print("coalesce done.")
+
+
 def main():
     p = argparse.ArgumentParser(
         description="Import a Polarsteps user_data export into AdventureLog via the REST API.")
@@ -602,6 +705,10 @@ def main():
     p.add_argument("--no-dedupe", action="store_true",
                    help="during import, always create a new location instead of reusing an "
                         "existing matching place (check-duplicates)")
+    p.add_argument("--coalesce-visits", action="store_true",
+                   help="do not import; merge consecutive same-place steps of each trip into one "
+                        "multi-day visit (start of first step .. start of next different step), "
+                        "concatenating all notes, and set the day-plan span_end_index")
     p.add_argument("--dry-run", action="store_true", help="print planned API calls without sending writes")
     p.add_argument("--state-file", default=DEFAULT_STATE_FILE,
                    help=f"state file for idempotent re-runs (default: {DEFAULT_STATE_FILE})")
@@ -627,6 +734,10 @@ def main():
 
     if args.dedupe:
         merge_duplicates(client, args)
+        return
+
+    if args.coalesce_visits:
+        coalesce_visits(client, args)
         return
 
     trips = find_trips(args.export_dir)

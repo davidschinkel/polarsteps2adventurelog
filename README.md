@@ -56,6 +56,10 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
 --regeocode               re-run reverse geocoding (WorldTravel) for all locations lacking a country
 --dedupe                  merge duplicate locations into one place (moves visits, day-plan
                           entries, photos and collection memberships, then deletes the copies)
+--coalesce-visits         merge consecutive same-place steps of each trip into one multi-day
+                          visit (first step start .. next different step start), concatenating
+                          all visit notes and step descriptions; the day-plan entry gets
+                          span_end_index
 --no-dedupe               during import, always create a new location per step
 --dry-run                 print the planned API calls without writing anything
 --state-file PATH         state file for idempotent re-runs
@@ -82,6 +86,21 @@ python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ..
 the copy with the most photos/visits: visits, day-plan placements, photos (re-uploaded from
 the export) and collection memberships are moved over, then the duplicate is deleted. The
 state file is updated so re-runs stay consistent. Use `--dedupe --dry-run` to preview.
+
+## Multi-day stays
+
+Polarsteps records one step per day even when you stay several days in the same place.
+`--coalesce-visits` turns each run of consecutive same-place steps within a trip into a
+single visit spanning first-step-start to next-different-step-start (or trip end), merging
+all notes (visit notes + step descriptions) into that visit, and collapses the day-plan
+entries into one item with `span_end_index`:
+
+```bash
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --coalesce-visits
+```
+
+Runs are computed per trip, so the home town at the start and end of different trips stays
+separate visits. Use `--coalesce-visits --dry-run` to preview.
 
 ## Troubleshooting
 
