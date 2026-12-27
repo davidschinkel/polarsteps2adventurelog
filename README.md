@@ -1,0 +1,72 @@
+# polarsteps2adventurelog
+
+Import a [Polarsteps](https://polarsteps.com) data export into a self-hosted
+[AdventureLog](https://github.com/seanmorley15/AdventureLog) instance via its REST API.
+
+## What it does
+
+For every trip in the Polarsteps `user_data` export it creates in AdventureLog:
+
+| Polarsteps | AdventureLog | API call |
+|---|---|---|
+| trip (`trip/<name>/trip.json`) | trip (collection, `type: "trip"`) with start/end date, timezone, summary | `POST /api/collections/` |
+| step (`all_steps[]`) | location with lat/lon, description and a **visit** at the step's start time | `POST /api/locations/` (visit embedded) |
+| step day | itinerary item placing the visit on the matching trip day | `POST /api/collections/{id}/itinerary-items/` |
+| photo (`media.json` + `photos/*.jpg`) | image attached to the step's location | `POST /api/images/` (multipart) |
+| trip cover photo | primary image of the collection (best effort) | `PATCH /api/collections/{id}/` |
+
+The import is **idempotent**: a state file maps Polarsteps ids to AdventureLog uuids,
+so re-running it does not create duplicates.
+
+## Requirements
+
+- Python 3.9+ (standard library only, no pip installs)
+- An AdventureLog API key: in AdventureLog go to **Settings → Security → API keys**
+  and create a key (`al_...`). Scripts send it as the header `X-API-Key: al_...`.
+
+## Usage
+
+```bash
+# export your data in the Polarsteps app: Settings → Export data (produces user_data.zip)
+unzip user_data.zip -d polarsteps-export
+
+python3 polarsteps2adventurelog.py \
+    --export-dir polarsteps-export/user_data \
+    --url https://adventurelog.example.com \
+    --api-key al_... \
+    --visibility private
+```
+
+Credentials can also be supplied via environment variables:
+
+```bash
+export ADVENTURELOG_URL=https://adventurelog.example.com
+export ADVENTURELOG_API_KEY=al_...
+python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
+```
+
+### Options
+
+```
+--trips NAME [NAME ...]   only import these trip folders (default: all)
+--visibility VISIBILITY   private | signed_in | unlisted | public (default: private)
+--skip-media              do not upload photos
+--skip-itinerary          do not place steps on the trip's days
+--force                   re-import even if the state file already has entries
+--dry-run                 print the planned API calls without writing anything
+--state-file PATH         state file for idempotent re-runs
+                          (default: .polarsteps2adventurelog-state.json)
+--delay SECONDS           delay between API calls (default: 0.15)
+```
+
+Never commit the state file or your API key — the repo's `.gitignore` excludes the
+default state file, and the key is only read from argv/env.
+
+## Notes / limitations
+
+- Polarsteps weather (condition/temperature) has no counterpart on an AdventureLog
+  location and is not imported.
+- Step end times are usually empty in Polarsteps exports; only the start time becomes
+  the visit time.
+- Media without a matching step, or whose file is missing from the export, is skipped
+  with a warning.
