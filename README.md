@@ -10,7 +10,8 @@ For every trip in the Polarsteps `user_data` export it creates in AdventureLog:
 | Polarsteps | AdventureLog | API call |
 |---|---|---|
 | trip (`trip/<name>/trip.json`) | trip (collection, `type: "trip"`) with start/end date, timezone, summary | `POST /api/collections/` |
-| step (`all_steps[]`) | location with lat/lon, description and a **visit** at the step's start time — reusing an existing matching place if one exists (dedupe) | `POST /api/locations/check-duplicates/`, then `POST /api/locations/` or `POST /api/locations/{id}/collections/{cid}/`, then `POST /api/visits/` |
+| step (`all_steps[]`) | location with lat/lon and a **visit** at the step's start time — reusing an existing matching place if one exists (dedupe) | `POST /api/locations/check-duplicates/`, then `POST /api/locations/` or `POST /api/locations/{id}/collections/{cid}/`, then `POST /api/visits/` |
+| step text (`description`) | day-related **plan comment** on the step's day-plan entry (it is "what we did", not a place description) | `POST /api/collections/{cid}/comments/` with `placement` = itinerary item |
 | step day | itinerary item placing the visit on the matching trip day | `POST /api/collections/{id}/itinerary-items/` |
 | photo (`media.json` + `photos/*.jpg`) | image attached to the step's location | `POST /api/images/` (multipart) |
 | trip cover photo | primary image of the collection (best effort) | `PATCH /api/collections/{id}/` |
@@ -58,8 +59,11 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
                           entries, photos and collection memberships, then deletes the copies)
 --coalesce-visits         merge consecutive same-place steps of each trip into one multi-day
                           visit (first step start .. next different step start), concatenating
-                          all visit notes and step descriptions; the day-plan entry gets
-                          span_end_index
+                          all visit notes; the day-plan entry gets span_end_index
+--move-notes-to-day-comments
+                          repair mode: post each step's text as a day-related plan comment on
+                          its day-plan entry, clear location descriptions, and strip step texts
+                          from visit notes
 --no-dedupe               during import, always create a new location per step
 --dry-run                 print the planned API calls without writing anything
 --state-file PATH         state file for idempotent re-runs
@@ -86,6 +90,24 @@ python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ..
 the copy with the most photos/visits: visits, day-plan placements, photos (re-uploaded from
 the export) and collection memberships are moved over, then the duplicate is deleted. The
 state file is updated so re-runs stay consistent. Use `--dedupe --dry-run` to preview.
+
+## Step texts as day comments
+
+A Polarsteps step description is what you did that day, not a description of the place.
+The importer therefore does **not** put it on the location; it posts it as a comment in
+the trip's *plan* thread attached to that day's plan entry (`placement` = itinerary item,
+so it shows on the right day):
+
+```
+POST /api/collections/{id}/comments/  {"thread": "plan", "placement": "<item uuid>", "body": "..."}
+```
+
+For data imported before this behaviour, run the repair mode (idempotent, `--dry-run`
+supported):
+
+```bash
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --move-notes-to-day-comments
+```
 
 ## Multi-day stays
 
