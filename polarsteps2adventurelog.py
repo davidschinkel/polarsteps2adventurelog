@@ -33,7 +33,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 DEFAULT_STATE_FILE = ".polarsteps2adventurelog-state.json"
@@ -71,17 +71,16 @@ class AdventureLogClient:
             "Referer": self.base_url + "/",
         }
         if json_body is not None:
-            data = json.dumps(json_body).encode("utf-8")
+            data = json.dumps(json_body).encode()
             headers["Content-Type"] = "application/json"
         elif multipart is not None:
-            data, content_type = encode_multipart(multipart.get("fields", {}),
-                                                  multipart.get("files", []))
+            data, content_type = encode_multipart(multipart.get("fields", {}), multipart.get("files", []))
             headers["Content-Type"] = content_type
 
         last_error = None
         for attempt in range(4):
             if attempt:
-                wait = 2 ** attempt
+                wait = 2**attempt
                 print(f"  retry {attempt} for {method} {path} in {wait}s ...", file=sys.stderr)
                 time.sleep(wait)
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -107,6 +106,7 @@ class AdventureLogClient:
             except urllib.error.URLError as e:
                 last_error = ApiError(0, str(e), path)
                 continue
+        assert last_error is not None
         raise last_error
 
 
@@ -115,16 +115,17 @@ def encode_multipart(fields, files):
     boundary = "----polarsteps2adventurelog" + uuid.uuid4().hex
     parts = []
     for name, value in fields.items():
-        parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
-        )
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     for field, filename, content_type, data in files:
         parts.append(
-            (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; '
-             f'filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n').encode("utf-8")
-            + data + b"\r\n"
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; '
+                f'filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n'
+            ).encode()
+            + data
+            + b"\r\n"
         )
-    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    parts.append(f"--{boundary}--\r\n".encode())
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
@@ -163,8 +164,10 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
 
     trip_state = state.setdefault("trips", {}).setdefault(trip_dir, {"steps": {}, "media": {}})
     if trip_state.get("collection_id") and not args.force:
-        print(f"[skip] trip '{name}' ({trip_dir}) already imported as collection "
-              f"{trip_state['collection_id']} (use --force to re-import)")
+        print(
+            f"[skip] trip '{name}' ({trip_dir}) already imported as collection "
+            f"{trip_state['collection_id']} (use --force to re-import)"
+        )
         return trip_state["collection_id"]
 
     print(f"[trip] '{name}' ({trip_dir}): {len(trip['all_steps'])} steps, {len(media)} media items")
@@ -187,8 +190,10 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
         coll = client.request("POST", "/api/collections/", json_body=coll_body)
         trip_state["collection_id"] = coll["id"]
         save_state(args)
-        print(f"  created collection {coll['id']} ({coll.get('name')!r}, "
-              f"{coll.get('start_date')}..{coll.get('end_date')})")
+        print(
+            f"  created collection {coll['id']} ({coll.get('name')!r}, "
+            f"{coll.get('start_date')}..{coll.get('end_date')})"
+        )
     coll_id = trip_state.get("collection_id")
 
     steps = sorted(trip["all_steps"], key=lambda s: s.get("start_time") or 0)
@@ -213,13 +218,18 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
         # deduplicate against existing locations (server-side name+distance matching)
         existing_id = None
         if not args.no_dedupe and loc.get("lat") is not None and loc.get("lon") is not None:
-            res = client.request("POST", "/api/locations/check-duplicates/", json_body={
-                "name": step_name, "latitude": loc["lat"], "longitude": loc["lon"]})
+            res = client.request(
+                "POST",
+                "/api/locations/check-duplicates/",
+                json_body={"name": step_name, "latitude": loc["lat"], "longitude": loc["lon"]},
+            )
             matches = (res or {}).get("matches") or []
             if matches:
                 existing_id = matches[0]["id"]
-                print(f"  [dedupe] '{step_name}' matches existing {existing_id} "
-                      f"({matches[0].get('distance_meters')}m, score {matches[0].get('score')}) — reusing it")
+                print(
+                    f"  [dedupe] '{step_name}' matches existing {existing_id} "
+                    f"({matches[0].get('distance_meters')}m, score {matches[0].get('score')}) — reusing it"
+                )
 
         if existing_id:
             # reuse the existing place: add it to this trip, then attach the visit
@@ -227,13 +237,17 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
             if not args.dry_run:
                 if coll_id:
                     client.request("POST", f"/api/locations/{loc_id}/collections/{coll_id}/")
-                visit = client.request("POST", "/api/visits/", json_body={
-                    "location": loc_id,
-                    "start_date": iso(start) if start else None,
-                    "end_date": iso(end) if end else None,
-                    "timezone": step_tz_name,
-                    "notes": f"Imported from Polarsteps (step {step['id']})",
-                })
+                visit = client.request(
+                    "POST",
+                    "/api/visits/",
+                    json_body={
+                        "location": loc_id,
+                        "start_date": iso(start) if start else None,
+                        "end_date": iso(end) if end else None,
+                        "timezone": step_tz_name,
+                        "notes": f"Imported from Polarsteps (step {step['id']})",
+                    },
+                )
                 visit_id = visit["id"] if visit else None
                 trip_state["steps"][str(step["id"])] = {"location_id": loc_id, "visit_id": visit_id}
                 save_state(args)
@@ -256,9 +270,11 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
 
             if args.dry_run:
                 visit_start = iso(start) if start else None
-                print(f"  [dry-run] POST /api/locations/ name={step_name!r} "
-                      f"lat={loc_body.get('latitude')} lon={loc_body.get('longitude')} "
-                      f"then POST /api/visits/ start={visit_start}")
+                print(
+                    f"  [dry-run] POST /api/locations/ name={step_name!r} "
+                    f"lat={loc_body.get('latitude')} lon={loc_body.get('longitude')} "
+                    f"then POST /api/visits/ start={visit_start}"
+                )
                 continue
             location = client.request("POST", "/api/locations/", json_body=loc_body)
             loc_id = location["id"]
@@ -266,13 +282,17 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
             # geocode_and_assign_location synchronously, which fills country/region/city
             # (WorldTravel) and marks them visited. Embedding the visit in the location
             # create only queues a background job that may never run.
-            visit = client.request("POST", "/api/visits/", json_body={
-                "location": loc_id,
-                "start_date": iso(start) if start else None,
-                "end_date": iso(end) if end else None,
-                "timezone": step_tz_name,
-                "notes": f"Imported from Polarsteps (step {step['id']})",
-            })
+            visit = client.request(
+                "POST",
+                "/api/visits/",
+                json_body={
+                    "location": loc_id,
+                    "start_date": iso(start) if start else None,
+                    "end_date": iso(end) if end else None,
+                    "timezone": step_tz_name,
+                    "notes": f"Imported from Polarsteps (step {step['id']})",
+                },
+            )
             visit_id = visit["id"] if visit else None
             trip_state["steps"][str(step["id"])] = {"location_id": loc_id, "visit_id": visit_id}
             save_state(args)
@@ -291,8 +311,7 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
                 if e.status == 400 and start:
                     # day-based trip: use 1-based day index instead of a date
                     day_index = max(1, (start.date() - start_dt.date()).days + 1)
-                    item = {"content_type": "visit", "object_id": visit_id,
-                            "day_index": day_index, "order": idx}
+                    item = {"content_type": "visit", "object_id": visit_id, "day_index": day_index, "order": idx}
                     client.request("POST", f"/api/collections/{coll_id}/itinerary-items/", json_body=item)
                 else:
                     raise
@@ -321,27 +340,30 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
                 data = f.read()
             ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
             filename = os.path.basename(path)
-            resp = client.request("POST", "/api/images/", multipart={
-                "fields": {
-                    "content_type": "location",
-                    "object_id": loc_id,
-                    "source": "upload",
+            resp = client.request(
+                "POST",
+                "/api/images/",
+                multipart={
+                    "fields": {
+                        "content_type": "location",
+                        "object_id": loc_id,
+                        "source": "upload",
+                    },
+                    "files": [("image", filename, ctype, data)],
                 },
-                "files": [("image", filename, ctype, data)],
-            })
+            )
             image_id = resp.get("id") if isinstance(resp, dict) else None
             if image_id:
                 trip_state["media"][mid] = image_id
                 save_state(args)
                 if m.get("id") == cover_media_id:
                     cover_image_id = image_id
-                print(f"  image {image_id} <- {filename} ({len(data)//1024} KiB)")
+                print(f"  image {image_id} <- {filename} ({len(data) // 1024} KiB)")
 
     # 5. cover photo as the trip's primary image (best effort)
     if cover_image_id and coll_id and not args.dry_run:
         try:
-            client.request("PATCH", f"/api/collections/{coll_id}/",
-                           json_body={"primary_image_id": cover_image_id})
+            client.request("PATCH", f"/api/collections/{coll_id}/", json_body={"primary_image_id": cover_image_id})
             print(f"  set collection primary image {cover_image_id}")
         except ApiError as e:
             print(f"  [warn] could not set primary image: {e}")
@@ -412,7 +434,7 @@ def paged_get(client, path):
 
 def find_duplicate_groups(client, locations):
     """Group locations using the server's own duplicate detection (name + distance)."""
-    parent = {l["id"]: l["id"] for l in locations}
+    parent = {loc["id"]: loc["id"] for loc in locations}
 
     def find(x):
         while parent[x] != x:
@@ -420,22 +442,26 @@ def find_duplicate_groups(client, locations):
             x = parent[x]
         return x
 
-    for l in locations:
-        if l.get("latitude") is None or l.get("longitude") is None:
+    for loc in locations:
+        if loc.get("latitude") is None or loc.get("longitude") is None:
             continue
-        res = client.request("POST", "/api/locations/check-duplicates/", json_body={
-            "name": l.get("name") or "",
-            "latitude": l["latitude"],
-            "longitude": l["longitude"],
-            "exclude_id": l["id"],
-        })
+        res = client.request(
+            "POST",
+            "/api/locations/check-duplicates/",
+            json_body={
+                "name": loc.get("name") or "",
+                "latitude": loc["latitude"],
+                "longitude": loc["longitude"],
+                "exclude_id": loc["id"],
+            },
+        )
         for m in (res or {}).get("matches", []):
             if m.get("id") in parent:
-                parent[find(l["id"])] = find(m["id"])
+                parent[find(loc["id"])] = find(m["id"])
 
     groups = {}
-    for l in locations:
-        groups.setdefault(find(l["id"]), []).append(l)
+    for loc in locations:
+        groups.setdefault(find(loc["id"]), []).append(loc)
     return [g for g in groups.values() if len(g) > 1]
 
 
@@ -470,27 +496,32 @@ def merge_duplicates(client, args):
     state_merges = args._state.setdefault("merges", {})
 
     for group in groups:
-        names = sorted({l.get("name") for l in group})
+        names = sorted({loc.get("name") for loc in group})
         print(f"[group] {names}: {len(group)} copies")
-        for l in group:
-            print(f"    {l['id']} lat={l.get('latitude')} lon={l.get('longitude')} "
-                  f"collections={len(l.get('collections') or [])}")
+        for loc in group:
+            print(
+                f"    {loc['id']} lat={loc.get('latitude')} lon={loc.get('longitude')} "
+                f"collections={len(loc.get('collections') or [])}"
+            )
         if args.dry_run:
             print("  [dry-run] would merge into the copy with most photos/visits")
             continue
 
-        details = {l["id"]: client.request("GET", f"/api/locations/{l['id']}") for l in group}
-        canonical = max(group, key=lambda l: (
-            len(details[l["id"]].get("images") or []),
-            len(details[l["id"]].get("visits") or []),
-            l["id"],
-        ))["id"]
+        details = {loc["id"]: client.request("GET", f"/api/locations/{loc['id']}") for loc in group}
+        canonical = max(
+            group,
+            key=lambda loc: (
+                len(details[loc["id"]].get("images") or []),
+                len(details[loc["id"]].get("visits") or []),
+                loc["id"],
+            ),
+        )["id"]
         print(f"  canonical: {canonical} ({details[canonical].get('name')!r})")
 
         # union of collections
         cols = set()
-        for l in group:
-            cols.update(l.get("collections") or [])
+        for loc in group:
+            cols.update(loc.get("collections") or [])
         if cols:
             client.request("PATCH", f"/api/locations/{canonical}", json_body={"collections": sorted(cols)})
 
@@ -501,8 +532,11 @@ def merge_duplicates(client, args):
             dd = details[dup_id]
 
             # an image we cannot re-upload from the export would be lost — skip this dup
-            unmappable = [im["id"] for im in dd.get("images", [])
-                          if im["id"] not in img_files or not os.path.isfile(img_files[im["id"]])]
+            unmappable = [
+                im["id"]
+                for im in dd.get("images", [])
+                if im["id"] not in img_files or not os.path.isfile(img_files[im["id"]])
+            ]
             if unmappable:
                 print(f"  [warn] {dup_id} has images not in the export state {unmappable} — left untouched")
                 continue
@@ -510,13 +544,17 @@ def merge_duplicates(client, args):
             # move visits (creating a visit re-runs geocoding on the canonical location)
             visit_map = {}
             for v in dd.get("visits", []):
-                new = client.request("POST", "/api/visits/", json_body={
-                    "location": canonical,
-                    "start_date": v.get("start_date"),
-                    "end_date": v.get("end_date"),
-                    "timezone": v.get("timezone"),
-                    "notes": v.get("notes"),
-                })
+                new = client.request(
+                    "POST",
+                    "/api/visits/",
+                    json_body={
+                        "location": canonical,
+                        "start_date": v.get("start_date"),
+                        "end_date": v.get("end_date"),
+                        "timezone": v.get("timezone"),
+                        "notes": v.get("notes"),
+                    },
+                )
                 if new:
                     visit_map[v["id"]] = new["id"]
                 client.request("DELETE", f"/api/visits/{v['id']}")
@@ -530,10 +568,17 @@ def merge_duplicates(client, args):
                     new_oid = canonical if oid == dup_id else visit_map.get(oid)
                     if new_oid is None:
                         continue
-                    body = {"content_type": ct, "object_id": new_oid, "order": it.get("order"),
-                            "is_global": it.get("is_global"), "is_optional": it.get("is_optional"),
-                            "start_time": it.get("start_time"), "end_time": it.get("end_time"),
-                            "timezone": it.get("timezone"), "span_end_index": it.get("span_end_index")}
+                    body = {
+                        "content_type": ct,
+                        "object_id": new_oid,
+                        "order": it.get("order"),
+                        "is_global": it.get("is_global"),
+                        "is_optional": it.get("is_optional"),
+                        "start_time": it.get("start_time"),
+                        "end_time": it.get("end_time"),
+                        "timezone": it.get("timezone"),
+                        "span_end_index": it.get("span_end_index"),
+                    }
                     if it.get("date"):
                         body["date"] = it["date"]
                     elif it.get("day_index") is not None:
@@ -548,16 +593,20 @@ def merge_duplicates(client, args):
                 with open(src, "rb") as f:
                     data = f.read()
                 ctype = mimetypes.guess_type(src)[0] or "application/octet-stream"
-                resp = client.request("POST", "/api/images/", multipart={
-                    "fields": {"content_type": "location", "object_id": canonical, "source": "upload"},
-                    "files": [("image", os.path.basename(src), ctype, data)],
-                })
+                resp = client.request(
+                    "POST",
+                    "/api/images/",
+                    multipart={
+                        "fields": {"content_type": "location", "object_id": canonical, "source": "upload"},
+                        "files": [("image", os.path.basename(src), ctype, data)],
+                    },
+                )
                 new_img = resp.get("id") if isinstance(resp, dict) else None
                 if new_img and im.get("is_primary"):
                     client.request("POST", f"/api/images/{new_img}/toggle-primary")
                 client.request("DELETE", f"/api/images/{im['id']}")
                 # remap state: polarsteps media id -> new image id
-                for trip_dir, t in args._state.get("trips", {}).items():
+                for t in args._state.get("trips", {}).values():
                     for mid, old_img in list(t.get("media", {}).items()):
                         if old_img == im["id"]:
                             t["media"][mid] = new_img
@@ -565,8 +614,8 @@ def merge_duplicates(client, args):
 
             client.request("DELETE", f"/api/locations/{dup_id}")
             state_merges[dup_id] = canonical
-            for trip_dir, t in args._state.get("trips", {}).items():
-                for sid, e in t.get("steps", {}).items():
+            for t in args._state.get("trips", {}).values():
+                for e in t.get("steps", {}).values():
                     if e.get("location_id") == dup_id:
                         e["location_id"] = canonical
                     if e.get("visit_id") in visit_map:
@@ -601,8 +650,8 @@ def coalesce_visits(client, args):
             continue
         steps = sorted(trip["all_steps"], key=lambda s: s.get("start_time") or 0)
 
-        def canon_loc(step):
-            e = tstate["steps"].get(str(step["id"]))
+        def canon_loc(step, _tstate=tstate):
+            e = _tstate["steps"].get(str(step["id"]))
             if not e:
                 return None
             return merges.get(e["location_id"], e["location_id"])
@@ -637,9 +686,7 @@ def coalesce_visits(client, args):
                 v = client.request("GET", f"/api/visits/{vid}")
                 if v and v.get("notes"):
                     note_lines.append(v["notes"])
-            for s in run_steps:
-                if (s.get("description") or "").strip():
-                    note_lines.append(s["description"].strip())
+            note_lines.extend(s["description"].strip() for s in run_steps if (s.get("description") or "").strip())
             notes = "\n".join(note_lines) or None
 
             first = visit_ids[0]
@@ -652,8 +699,10 @@ def coalesce_visits(client, args):
             first_date = epoch_to_local(start_epoch, tz).date().isoformat()
             end_date = epoch_to_local(end_epoch, tz).date().isoformat()
             name = run_steps[0].get("display_name") or run_steps[0].get("name")
-            print(f"[coalesce] {trip_dir}: {len(visit_ids)} visits at {name!r} "
-                  f"{first_date} .. {end_date} -> one visit {first}")
+            print(
+                f"[coalesce] {trip_dir}: {len(visit_ids)} visits at {name!r} "
+                f"{first_date} .. {end_date} -> one visit {first}"
+            )
             if args.dry_run:
                 continue
             client.request("PATCH", f"/api/visits/{first}", json_body=body)
@@ -661,14 +710,18 @@ def coalesce_visits(client, args):
                 client.request("DELETE", f"/api/visits/{vid}")
 
             run_dates = {epoch_to_local(s["start_time"], tz).date().isoformat() for s in run_steps}
-            run_items = sorted((it for it in items
-                                if it.get("object_id") == loc_id and it.get("date") in run_dates),
-                               key=lambda it: it.get("day_index") or 0)
+            run_items = sorted(
+                (it for it in items if it.get("object_id") == loc_id and it.get("date") in run_dates),
+                key=lambda it: it.get("day_index") or 0,
+            )
             if run_items:
                 keep = run_items[0]
                 last_day = max(it.get("day_index") or 1 for it in run_items)
-                client.request("PATCH", f"/api/collections/{coll_id}/itinerary-items/{keep['id']}",
-                               json_body={"span_end_index": last_day})
+                client.request(
+                    "PATCH",
+                    f"/api/collections/{coll_id}/itinerary-items/{keep['id']}",
+                    json_body={"span_end_index": last_day},
+                )
                 for it in run_items[1:]:
                     client.request("DELETE", f"/api/collections/{coll_id}/itinerary-items/{it['id']}")
 
@@ -681,37 +734,58 @@ def coalesce_visits(client, args):
 
 
 def main():
-    p = argparse.ArgumentParser(
-        description="Import a Polarsteps user_data export into AdventureLog via the REST API.")
+    p = argparse.ArgumentParser(description="Import a Polarsteps user_data export into AdventureLog via the REST API.")
     p.add_argument("--export-dir", required=True, help="polarsteps user_data folder (contains trip/ and user/)")
-    p.add_argument("--url", default=os.environ.get("ADVENTURELOG_URL"),
-                   help="AdventureLog base URL (or env ADVENTURELOG_URL)")
-    p.add_argument("--api-key", default=os.environ.get("ADVENTURELOG_API_KEY"),
-                   help="AdventureLog API key, al_... (or env ADVENTURELOG_API_KEY)")
-    p.add_argument("--trips", nargs="*", default=None,
-                   help="only import these trip folder names (default: all)")
-    p.add_argument("--visibility", default="private", choices=sorted(VISIBILITY_MAP),
-                   help="visibility for created trips (default: private)")
+    p.add_argument(
+        "--url", default=os.environ.get("ADVENTURELOG_URL"), help="AdventureLog base URL (or env ADVENTURELOG_URL)"
+    )
+    p.add_argument(
+        "--api-key",
+        default=os.environ.get("ADVENTURELOG_API_KEY"),
+        help="AdventureLog API key, al_... (or env ADVENTURELOG_API_KEY)",
+    )
+    p.add_argument("--trips", nargs="*", default=None, help="only import these trip folder names (default: all)")
+    p.add_argument(
+        "--visibility",
+        default="private",
+        choices=sorted(VISIBILITY_MAP),
+        help="visibility for created trips (default: private)",
+    )
     p.add_argument("--skip-media", action="store_true", help="do not upload photos")
     p.add_argument("--skip-itinerary", action="store_true", help="do not place steps on trip days")
     p.add_argument("--force", action="store_true", help="re-import even if the state file has entries")
-    p.add_argument("--regeocode", action="store_true",
-                   help="do not import; re-run reverse geocoding (WorldTravel country/region/city) "
-                        "for all locations that lack a country, by re-saving one of their visits")
-    p.add_argument("--dedupe", action="store_true",
-                   help="do not import; merge duplicate locations (same place visited on several "
-                        "trips, e.g. the home town at trip start/end) into one place, moving "
-                        "visits, day-plan entries, photos and collection memberships over")
-    p.add_argument("--no-dedupe", action="store_true",
-                   help="during import, always create a new location instead of reusing an "
-                        "existing matching place (check-duplicates)")
-    p.add_argument("--coalesce-visits", action="store_true",
-                   help="do not import; merge consecutive same-place steps of each trip into one "
-                        "multi-day visit (start of first step .. start of next different step), "
-                        "concatenating all notes, and set the day-plan span_end_index")
+    p.add_argument(
+        "--regeocode",
+        action="store_true",
+        help="do not import; re-run reverse geocoding (WorldTravel country/region/city) "
+        "for all locations that lack a country, by re-saving one of their visits",
+    )
+    p.add_argument(
+        "--dedupe",
+        action="store_true",
+        help="do not import; merge duplicate locations (same place visited on several "
+        "trips, e.g. the home town at trip start/end) into one place, moving "
+        "visits, day-plan entries, photos and collection memberships over",
+    )
+    p.add_argument(
+        "--no-dedupe",
+        action="store_true",
+        help="during import, always create a new location instead of reusing an "
+        "existing matching place (check-duplicates)",
+    )
+    p.add_argument(
+        "--coalesce-visits",
+        action="store_true",
+        help="do not import; merge consecutive same-place steps of each trip into one "
+        "multi-day visit (start of first step .. start of next different step), "
+        "concatenating all notes, and set the day-plan span_end_index",
+    )
     p.add_argument("--dry-run", action="store_true", help="print planned API calls without sending writes")
-    p.add_argument("--state-file", default=DEFAULT_STATE_FILE,
-                   help=f"state file for idempotent re-runs (default: {DEFAULT_STATE_FILE})")
+    p.add_argument(
+        "--state-file",
+        default=DEFAULT_STATE_FILE,
+        help=f"state file for idempotent re-runs (default: {DEFAULT_STATE_FILE})",
+    )
     p.add_argument("--delay", type=float, default=0.15, help="seconds between API calls (default: 0.15)")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
@@ -725,8 +799,9 @@ def main():
     client = AdventureLogClient(args.url, args.api_key, delay=args.delay, verbose=args.verbose)
 
     if not args.dry_run:
-        account = client.request("GET", "/api/account/")
-        print(f"connected to {args.url} as {account['user']['username']}")
+        account = client.request("GET", "/api/account/") or {}
+        username = (account.get("user") or {}).get("username")
+        print(f"connected to {args.url} as {username}")
 
     if args.regeocode:
         regeocode_all(client, args)

@@ -129,3 +129,17 @@ port leaves media responses empty.
   the visit time.
 - Media without a matching step, or whose file is missing from the export, is skipped
   with a warning.
+
+## Development
+
+Lint and type-check (config in `pyproject.toml`):
+
+```bash
+ruff check . && ruff format --check . && pyright .
+```
+
+Tests (stdlib `unittest`, no network — the API client is faked):
+
+```bash
+python3 -m unittest discover -s tests -v     # or: pytest
+```
