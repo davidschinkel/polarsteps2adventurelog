@@ -644,7 +644,8 @@ class StoryNotesTest(unittest.TestCase):
             notes = client.note_details
             self.assertEqual(len(notes), 2)  # 05-15, 05-16 (undated tail -> visit day 05-15)
             contents = sorted(n["content"] for n in notes.values())
-            self.assertEqual(contents[0], "**Cannobio**: first day\n**Cannobio**: undated tail")
+            # place prefix only on the first line of a run — not repeated per line
+            self.assertEqual(contents[0], "**Cannobio**: first day\nundated tail")
             self.assertEqual(contents[1], "**Cannobio**: second day")
             items = [c for c in client.calls if c[0] == "POST" and "itinerary-items" in c[1]]
             self.assertEqual(len(items), 2)
@@ -661,6 +662,56 @@ class StoryNotesTest(unittest.TestCase):
             self.assertEqual(len(posts), 2)
             coll_patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/collections/coll-1"]
             self.assertEqual(len(coll_patches), 1)
+
+    def test_same_day_places_are_interleaved_chronologically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            make_export(root, [make_step(1, "X", 46.0, 8.7, 1775210400.0)])
+            coll = make_collection(
+                "coll-1",
+                "Testtrip",
+                [
+                    {
+                        "id": "loc-2",
+                        "name": "Neuravensburg",
+                        "location": "",
+                        "visits": [
+                            {
+                                "id": "v3",
+                                "start_date": "2026-05-15T15:00:00Z",
+                                "end_date": None,
+                                "timezone": "Europe/Berlin",
+                                "notes": "2026-05-15: rain in Neuravensburg",
+                            }
+                        ],
+                        "images": [],
+                    },
+                    {
+                        "id": "loc-1",
+                        "name": "Ellwangen",
+                        "location": "",
+                        "visits": [
+                            {
+                                "id": "v1",
+                                "start_date": "2026-05-15T09:00:00Z",
+                                "end_date": None,
+                                "timezone": "Europe/Berlin",
+                                "notes": "2026-05-15: lunch in Ellwangen",
+                            }
+                        ],
+                        "images": [],
+                    },
+                ],
+            )
+            state = self._state()
+            args = make_args(root / "user_data", root / "state.json", state)
+            client = FakeClient()
+            client.collections["coll-1"] = coll
+            p2a.story_notes(client, args)
+            self.assertEqual(len(client.note_details), 1)
+            content = next(iter(client.note_details.values()))["content"]
+            # Ellwangen first (09:00), Neuravensburg second (15:00) — chronological, not grouped
+            self.assertEqual(content, "**Ellwangen**: lunch in Ellwangen\n**Neuravensburg**: rain in Neuravensburg")
 
     def test_drop_story_notes_removes_items_and_notes(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -136,7 +136,10 @@ list of them. The **Story** tab of a trip is the chronological view: one chapter
 place cards (name, address, photo mosaic) plus note entries rendered as markdown. `--story-notes`
 feeds it: for every imported trip it collects the visit notes, splits the dated lines by their
 `YYYY-MM-DD:` prefix (so a multi-day stay spreads over its days), and creates one Note per day
-placed on that day in the itinerary. Each line is prefixed with the place name in bold.
+placed on that day in the itinerary. Within a day the lines are ordered chronologically by visit
+start (Ellwangen note, then Neuravensburg note, …), and a line is prefixed with the bold place
+name only when the place changes — so a Cannobio day reads `**Cannobio**: first sentence` followed
+by unprefixed lines instead of repeating `Cannobio:` on every line.
 
 ```bash
 python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --story-notes

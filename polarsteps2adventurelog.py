@@ -1072,7 +1072,9 @@ def story_notes(client, args):
                 client.request("PATCH", f"/api/collections/{coll_id}", json_body={"story_groups": groups})
                 print(f"  {trip_dir}: enabled story group 'note_text' (Story tab shows note texts)")
 
-        by_day: dict[str, list[str]] = {}
+        # collect (day, visit start, place, text), then order each day chronologically by
+        # visit start so the note interleaves places in the order they were visited
+        day_lines: list[tuple[str, str, str, str]] = []
         for loc in coll.get("locations") or []:
             place = (loc.get("name") or "").strip()
             for v in loc.get("visits") or []:
@@ -1081,6 +1083,7 @@ def story_notes(client, args):
                     continue
                 if start_d and end_d and not (start_d <= vdate <= end_d):
                     continue  # visit of another trip at this shared location
+                vstart = v.get("start_date") or ""
                 for line in (v.get("notes") or "").splitlines():
                     line = line.strip()
                     if not line:
@@ -1089,7 +1092,17 @@ def story_notes(client, args):
                     day, text = (m.group(1), m.group(2)) if m else (vdate, line)
                     if start_d and end_d and not (start_d <= day <= end_d):
                         day = vdate
-                    by_day.setdefault(day, []).append(f"**{place}**: {text}" if place else text)
+                    day_lines.append((day, vstart, place, text))
+        day_lines.sort(key=lambda t: (t[0], t[1]))
+
+        by_day: dict[str, list[str]] = {}
+        last_place: dict[str, str] = {}
+        for day, _vstart, place, text in day_lines:
+            # prefix with the place only when it changes, to avoid "Cannobio: ... Cannobio: ..."
+            prefix = f"**{place}**: " if place and last_place.get(day) != place else ""
+            by_day.setdefault(day, []).append(prefix + text)
+            if place:
+                last_place[day] = place
 
         if not by_day:
             print(f"[{trip_dir}] no visit notes — nothing to do")
