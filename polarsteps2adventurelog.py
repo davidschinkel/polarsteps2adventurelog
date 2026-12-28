@@ -245,7 +245,7 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
                         "start_date": iso(start) if start else None,
                         "end_date": iso(end) if end else None,
                         "timezone": step_tz_name,
-                        "notes": f"Imported from Polarsteps (step {step['id']})",
+                        "notes": (step.get("description") or "").strip() or None,
                     },
                 )
                 visit_id = visit["id"] if visit else None
@@ -266,8 +266,10 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
                 loc_body["latitude"] = loc["lat"]
                 loc_body["longitude"] = loc["lon"]
             full_detail = (loc.get("full_detail") or "").strip()
-            if full_detail and full_detail != step_name:
-                loc_body["location"] = full_detail[:200]
+            if full_detail:
+                # the address line shown under the place name: "Ellwangen, Germany",
+                # not the bare country (which is what polarsteps full_detail holds)
+                loc_body["location"] = f"{step_name}, {full_detail}"[:200]
 
             if args.dry_run:
                 visit_start = iso(start) if start else None
@@ -291,7 +293,7 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
                     "start_date": iso(start) if start else None,
                     "end_date": iso(end) if end else None,
                     "timezone": step_tz_name,
-                    "notes": f"Imported from Polarsteps (step {step['id']})",
+                    "notes": (step.get("description") or "").strip() or None,
                 },
             )
             visit_id = visit["id"] if visit else None
@@ -696,13 +698,12 @@ def coalesce_visits(client, args):
             start_epoch = run_steps[0]["start_time"]
             end_epoch = runs[idx + 1]["steps"][0]["start_time"] if idx + 1 < len(runs) else trip["end_date"]
 
-            note_lines = []
-            for vid in visit_ids:
-                v = client.request("GET", f"/api/visits/{vid}")
-                if v and v.get("notes"):
-                    note_lines.append(v["notes"])
-            # step descriptions are not visit notes — they become day-related plan
-            # comments (see --move-notes-to-day-comments / the import path)
+            # the visit carries the dated "what we did" texts of the whole run
+            note_lines = [
+                f"{epoch_to_local(s['start_time'], tz).date().isoformat()}: {s['description'].strip()}"
+                for s in run_steps
+                if (s.get("description") or "").strip()
+            ]
             notes = "\n".join(note_lines) or None
 
             first = visit_ids[0]
@@ -764,7 +765,6 @@ def move_notes_to_day_comments(client, args):
     merges = state.get("merges", {})
     day_comments = state.setdefault("day_comments", {})
     cleared = state.setdefault("cleared_descriptions", [])
-    cleaned = state.setdefault("cleaned_visits", [])
 
     for trip_dir, tstate in state.get("trips", {}).items():
         trip_path = os.path.join(args.export_dir, "trip", trip_dir, "trip.json")
@@ -819,59 +819,82 @@ def move_notes_to_day_comments(client, args):
             cleared.append(loc_id)
             save_state(args)
 
-        # strip step texts from visit notes (keep the "Imported from Polarsteps" lines)
-        visit_ids = {e["visit_id"] for e in tstate["steps"].values() if e.get("visit_id")}
-        for vid in visit_ids:
-            if vid in cleaned or args.dry_run:
-                continue
-            v = client.request("GET", f"/api/visits/{vid}") or {}
-            notes = v.get("notes") or ""
-            lines = notes.split("\n")
-            kept = [ln for ln in lines if ln.strip().startswith("Imported from Polarsteps")]
-            if notes.strip() and kept != lines:
-                client.request("PATCH", f"/api/visits/{vid}", json_body={"notes": "\n".join(kept) or None})
-                print(f"  cleaned visit notes of {vid}")
-            cleaned.append(vid)
-            save_state(args)
     print("move-notes done.")
 
 
-def sync_location_descriptions(client, args):
-    """Set each location's description to its dated step texts.
+def notes_to_visits(client, args):
+    """Put the polarsteps step texts on the visits and clear location descriptions.
 
-    The story tab shows locations with their description (comments are not rendered
-    there), so the readable per-place overview lives in the description. Day-level
-    comments stay in the plan thread. Multi-day stays / repeat visits are joined
-    with their date. Idempotent: only PATCHes when the text differs.
+    A step text is "what we did", never a place description, so it belongs to the visit
+    (notes), not to the location. Day-related plan comments stay as the per-day view.
+    Multi-day stays share one visit — its notes get one dated line per step.
+    Idempotent: only PATCHes when the text differs.
     """
     state = args._state
     merges = state.get("merges", {})
-    per_loc = {}
     for trip_dir, tstate in state.get("trips", {}).items():
         trip_path = os.path.join(args.export_dir, "trip", trip_dir, "trip.json")
         if not os.path.isfile(trip_path):
+            print(f"[warn] no export for {trip_dir} — skipped")
             continue
         trip = load_json(trip_path)
         tz = ZoneInfo(trip.get("timezone_id") or "UTC")
-        for step in trip["all_steps"]:
-            desc = (step.get("description") or "").strip()
-            entry = tstate["steps"].get(str(step["id"]))
-            if not desc or not entry:
-                continue
-            loc_id = merges.get(entry["location_id"], entry["location_id"])
-            date = epoch_to_local(step["start_time"], tz).date().isoformat() if step.get("start_time") else "?"
-            per_loc.setdefault(loc_id, []).append((date, desc))
 
-    for loc_id, entries in sorted(per_loc.items()):
-        text = "\n\n".join(f"{d}: {t}" for d, t in sorted(entries))
-        if args.dry_run:
-            print(f"  [dry-run] location {loc_id} description <- {len(entries)} dated step text(s)")
-            continue
-        current = (client.request("GET", f"/api/locations/{loc_id}") or {}).get("description") or ""
-        if current.strip() != text:
-            client.request("PATCH", f"/api/locations/{loc_id}", json_body={"description": text})
-            print(f"  location {loc_id}: description set from {len(entries)} step text(s)")
-    print("location descriptions synced.")
+        by_visit = {}
+        for step in trip["all_steps"]:
+            entry = tstate["steps"].get(str(step["id"]))
+            if entry and entry.get("visit_id"):
+                by_visit.setdefault(entry["visit_id"], []).append(step)
+
+        for vid, steps in by_visit.items():
+            lines = [
+                f"{epoch_to_local(s['start_time'], tz).date().isoformat()}: {s['description'].strip()}"
+                for s in sorted(steps, key=lambda x: x.get("start_time") or 0)
+                if (s.get("description") or "").strip()
+            ]
+            text = "\n".join(lines) or None
+            if args.dry_run:
+                if text:
+                    print(f"  [dry-run] visit {vid} notes <- {len(lines)} dated step text(s)")
+                continue
+            current = (client.request("GET", f"/api/visits/{vid}") or {}).get("notes")
+            if (current or None) != text:
+                client.request("PATCH", f"/api/visits/{vid}", json_body={"notes": text})
+                print(f"  visit {vid}: notes set from {len(lines)} step text(s)")
+
+        loc_ids = {merges.get(e["location_id"], e["location_id"]) for e in tstate["steps"].values()}
+        for loc_id in loc_ids:
+            if args.dry_run:
+                continue
+            detail = client.request("GET", f"/api/locations/{loc_id}") or {}
+            if (detail.get("description") or "").strip():
+                client.request("PATCH", f"/api/locations/{loc_id}", json_body={"description": None})
+                print(f"  cleared location description of {detail.get('name')!r}")
+    print("notes moved to visits.")
+
+
+def fix_location_labels(client, args):
+    """Repair the address line (``location``) of imported places.
+
+    The import once stored the bare country name there ("Germany"), which reads oddly
+    under a place name. Rewrite it to "<name>, <country>". Idempotent: once the label
+    is no longer the bare country name (or empty), nothing is PATCHed.
+    """
+    locations = paged_get(client, "/api/locations/?page_size=1000")
+    for loc in locations:
+        lid = loc["id"]
+        label = (loc.get("location") or "").strip()
+        detail = client.request("GET", f"/api/locations/{lid}") or {}
+        country = (detail.get("country") or {}).get("name") or ""
+        name = detail.get("name") or loc.get("name") or ""
+        if country and (not label or label == country):
+            new = f"{name}, {country}"
+            if args.dry_run:
+                print(f"  [dry-run] {name}: location {label!r} -> {new!r}")
+                continue
+            client.request("PATCH", f"/api/locations/{lid}", json_body={"location": new})
+            print(f"  {name}: location -> {new!r}")
+    print("location labels fixed.")
 
 
 def main():
@@ -929,10 +952,17 @@ def main():
         "the location descriptions",
     )
     p.add_argument(
-        "--sync-location-descriptions",
+        "--notes-to-visits",
         action="store_true",
-        help="do not import; (re)build each location's description from its dated step "
-        "texts — the story tab shows places with their description, not comments",
+        help="do not import; put the polarsteps step texts on the visits (notes, one dated "
+        "line per step) and clear the location descriptions — step text is 'what we did', "
+        "never a place description",
+    )
+    p.add_argument(
+        "--fix-location-labels",
+        action="store_true",
+        help="do not import; repair the address line of places that were imported with "
+        "the bare country name (e.g. 'Germany') to '<name>, <country>'",
     )
     p.add_argument("--dry-run", action="store_true", help="print planned API calls without sending writes")
     p.add_argument(
@@ -973,8 +1003,12 @@ def main():
         move_notes_to_day_comments(client, args)
         return
 
-    if args.sync_location_descriptions:
-        sync_location_descriptions(client, args)
+    if args.notes_to_visits:
+        notes_to_visits(client, args)
+        return
+
+    if args.fix_location_labels:
+        fix_location_labels(client, args)
         return
 
     trips = find_trips(args.export_dir)
@@ -988,9 +1022,6 @@ def main():
         media_path = os.path.join(args.export_dir, "trip", trip_dir, "media.json")
         media = load_json(media_path).get("media", []) if os.path.isfile(media_path) else []
         import_trip(client, args.export_dir, trip_dir, trip, media, args, args._state)
-
-    if not args.dry_run:
-        sync_location_descriptions(client, args)
 
     print("done.")
 

@@ -11,7 +11,7 @@ For every trip in the Polarsteps `user_data` export it creates in AdventureLog:
 |---|---|---|
 | trip (`trip/<name>/trip.json`) | trip (collection, `type: "trip"`) with start/end date, timezone, summary | `POST /api/collections/` |
 | step (`all_steps[]`) | location with lat/lon and a **visit** at the step's start time — reusing an existing matching place if one exists (dedupe) | `POST /api/locations/check-duplicates/`, then `POST /api/locations/` or `POST /api/locations/{id}/collections/{cid}/`, then `POST /api/visits/` |
-| step text (`description`) | day-related **plan comment** on the step's day-plan entry (it is "what we did", not a place description) | `POST /api/collections/{cid}/comments/` with `placement` = itinerary item |
+| step text (`description`) | **visit notes** ("what we did" belongs to the visit, never to the place) + day-related **plan comment** on the step's day-plan entry | `POST /api/visits/` (`notes`), `POST /api/collections/{cid}/comments/` with `placement` = itinerary item |
 | step day | itinerary item placing the visit on the matching trip day | `POST /api/collections/{id}/itinerary-items/` |
 | photo (`media.json` + `photos/*.jpg`) | image attached to the step's location | `POST /api/images/` (multipart) |
 | trip cover photo | primary image of the collection (best effort) | `PATCH /api/collections/{id}/` |
@@ -64,10 +64,9 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
                           repair mode: post each step's text as a day-related plan comment on
                           its day-plan entry, clear location descriptions, and strip step texts
                           from visit notes
---sync-location-descriptions
-                          (re)build each location's description from its dated step texts —
-                          the story tab shows places with their description, not comments
-                          (also runs automatically at the end of an import)
+--notes-to-visits         put the step texts on the visits (notes, one dated line per
+                          step) and clear location descriptions — step text is "what we
+                          did", never a place description
 --no-dedupe               during import, always create a new location per step
 --dry-run                 print the planned API calls without writing anything
 --state-file PATH         state file for idempotent re-runs
@@ -107,12 +106,12 @@ POST /api/collections/{id}/comments/  {"thread": "plan", "placement": "<item uui
 ```
 
 For data imported before this behaviour, run the repair mode (idempotent, `--dry-run`
-supported). Complementary to the day comments, `--sync-location-descriptions` puts each
-place's dated step texts into the location description — that is what the trip's
-**story tab** shows per place (with photos), since comments are not rendered there:
+supported). Complementary to the day comments, the step texts also live in the **visit notes**
+(one dated line per step; multi-day stays share one visit). Location descriptions are
+left empty — a polarsteps step text is "what we did", never a description of the place:
 
 ```bash
-python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --sync-location-descriptions
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --notes-to-visits
 ```
 
 ```bash

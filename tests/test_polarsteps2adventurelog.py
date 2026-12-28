@@ -26,9 +26,9 @@ class FakeClient:
         self.calls = []
         self.dup_matches = []
         self.locations = []  # list results for /api/locations/
-        self.loc_details = {}  # id -> detail dict (visits, images)
+        self.loc_details: dict[str, dict] = {}  # id -> detail dict (visits, images)
         self.visits_list = []
-        self.visit_details = {}
+        self.visit_details: dict[str, dict] = {}
         self.items = {}  # collection id -> list of itinerary items
         self._n = 0
 
@@ -299,8 +299,8 @@ class CoalesceVisitsTest(unittest.TestCase):
             body = patches[0][2]
             self.assertEqual(body["start_date"], "2026-04-03T12:00:00+02:00")
             self.assertEqual(body["end_date"], "2026-04-05T12:00:00+02:00")  # next different step
-            self.assertIn("step 1", body["notes"])
-            self.assertNotIn("Tag 1", body["notes"])  # step text lives in day comments now
+            self.assertIn("2026-04-03: Tag 1", body["notes"])
+            self.assertIn("2026-04-04: Tag 2", body["notes"])
             deletes = [c for c in client.calls if c[0] == "DELETE"]
             self.assertIn(("DELETE", "/api/visits/visit-2", None, None), deletes)
             self.assertIn(("DELETE", "/api/collections/coll-1/itinerary-items/i2", None, None), deletes)
@@ -422,16 +422,14 @@ class MoveNotesToDayCommentsTest(unittest.TestCase):
             self.assertEqual(comments[0][2], {"thread": "plan", "placement": "i1", "body": "Wir waren einkaufen"})
             loc_patch = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/locations/loc-a"]
             self.assertEqual(loc_patch[0][2], {"description": None})
-            visit_patch = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/visits/visit-1"]
-            self.assertEqual(visit_patch[0][2], {"notes": "Imported from Polarsteps (step 1)"})
             self.assertIn("1", state["day_comments"]["t1"])
             # idempotent: second run posts nothing new
             p2a.move_notes_to_day_comments(client, args)
             self.assertEqual(len(client.posts("/comments/")), 1)
 
 
-class SyncLocationDescriptionsTest(unittest.TestCase):
-    def test_description_is_dated_step_texts_and_idempotent(self):
+class NotesToVisitsTest(unittest.TestCase):
+    def test_step_texts_go_to_visit_notes_and_descriptions_cleared(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             day = 86400
@@ -441,13 +439,14 @@ class SyncLocationDescriptionsTest(unittest.TestCase):
                 make_step(2, "Cannobio", 46.07, 8.69, base + day, desc="Tag 2"),
             ]
             make_export(root, steps)
+            # coalesced: both steps share one visit
             state = {
                 "trips": {
                     "t1": {
                         "collection_id": "coll-1",
                         "steps": {
                             "1": {"location_id": "loc-a", "visit_id": "visit-1"},
-                            "2": {"location_id": "loc-a", "visit_id": "visit-2"},
+                            "2": {"location_id": "loc-a", "visit_id": "visit-1"},
                         },
                         "media": {},
                     }
@@ -455,14 +454,48 @@ class SyncLocationDescriptionsTest(unittest.TestCase):
             }
             args = make_args(root / "user_data", root / "state.json", state)
             client = FakeClient()
-            client.loc_details = {"loc-a": {"id": "loc-a", "name": "Cannobio", "description": ""}}
-            p2a.sync_location_descriptions(client, args)
+            client.loc_details = {"loc-a": {"id": "loc-a", "name": "Cannobio", "description": "old place text"}}
+            client.visit_details = {"visit-1": {"id": "visit-1", "notes": "Imported from Polarsteps"}}
+            p2a.notes_to_visits(client, args)
+            vpatch = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/visits/visit-1"]
+            self.assertEqual(vpatch[0][2]["notes"], "2026-04-03: Tag 1\n2026-04-04: Tag 2")
+            lpatch = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/locations/loc-a"]
+            self.assertEqual(lpatch[0][2], {"description": None})
+            # idempotent: same values -> no further PATCHes
+            client.visit_details["visit-1"]["notes"] = vpatch[0][2]["notes"]
+            client.loc_details["loc-a"]["description"] = None
+            p2a.notes_to_visits(client, args)
+            self.assertEqual(len([c for c in client.calls if c[0] == "PATCH"]), 2)
+
+
+class FixLocationLabelsTest(unittest.TestCase):
+    def test_bare_country_label_becomes_name_country(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            make_export(root, [make_step(1, "Ellwangen", 48.95, 10.18, 1775210400.0)])
+            args = make_args(root / "user_data", root / "state.json", {"trips": {}})
+            client = FakeClient()
+            client.locations = [
+                {
+                    "id": "loc-a",
+                    "name": "Ellwangen",
+                    "location": "Germany",
+                    "latitude": 48.95,
+                    "longitude": 10.18,
+                    "collections": [],
+                }
+            ]
+            client.loc_details = {
+                "loc-a": {"id": "loc-a", "name": "Ellwangen", "location": "Germany", "country": {"name": "Germany"}}
+            }
+            p2a.fix_location_labels(client, args)
             patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/locations/loc-a"]
             self.assertEqual(len(patches), 1)
-            self.assertEqual(patches[0][2]["description"], "2026-04-03: Tag 1\n\n2026-04-04: Tag 2")
-            # second run with the description already set -> no PATCH
-            client.loc_details["loc-a"]["description"] = patches[0][2]["description"]
-            p2a.sync_location_descriptions(client, args)
+            self.assertEqual(patches[0][2], {"location": "Ellwangen, Germany"})
+            # idempotent once the label is no longer the bare country
+            client.loc_details["loc-a"]["location"] = "Ellwangen, Germany"
+            client.locations[0]["location"] = "Ellwangen, Germany"
+            p2a.fix_location_labels(client, args)
             patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/locations/loc-a"]
             self.assertEqual(len(patches), 1)
 
