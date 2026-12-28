@@ -711,7 +711,8 @@ class StoryNotesTest(unittest.TestCase):
             self.assertEqual(len(client.note_details), 1)
             content = next(iter(client.note_details.values()))["content"]
             # Ellwangen first (09:00), Neuravensburg second (15:00) — chronological, not grouped
-            self.assertEqual(content, "**Ellwangen**: lunch in Ellwangen\n**Neuravensburg**: rain in Neuravensburg")
+            # blank line before the new place: markdown paragraph break in the Story tab
+            self.assertEqual(content, "**Ellwangen**: lunch in Ellwangen\n\n**Neuravensburg**: rain in Neuravensburg")
 
     def test_drop_story_notes_removes_items_and_notes(self):
         with tempfile.TemporaryDirectory() as tmp:

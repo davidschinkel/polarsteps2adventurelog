@@ -1098,9 +1098,15 @@ def story_notes(client, args):
         by_day: dict[str, list[str]] = {}
         last_place: dict[str, str] = {}
         for day, _vstart, place, text in day_lines:
+            lines = by_day.setdefault(day, [])
+            changed = bool(place) and last_place.get(day) != place
+            # markdown renders a single \n as a soft break — insert a blank line so a new
+            # place starts its own paragraph in the Story tab
+            if changed and lines:
+                lines.append("")
             # prefix with the place only when it changes, to avoid "Cannobio: ... Cannobio: ..."
-            prefix = f"**{place}**: " if place and last_place.get(day) != place else ""
-            by_day.setdefault(day, []).append(prefix + text)
+            prefix = f"**{place}**: " if changed else ""
+            lines.append(prefix + text)
             if place:
                 last_place[day] = place
 
