@@ -303,36 +303,26 @@ def import_trip(client, export_dir, trip_dir, trip, media, args, state):
 
         step_to_location[step["id"]] = loc_id
 
-        # 3. place the visit on the matching trip day; the step text goes to a
-        #    day-related plan comment attached to that day-plan entry
+        # 3. place the visit on the matching trip day (the step text lives in the
+        #    visit notes, not in a comment and not on the location)
         if visit_id and not args.skip_itinerary:
             item = {"content_type": "visit", "object_id": visit_id, "order": idx}
             if start:
                 item["date"] = start.date().isoformat()
-            step_desc = (step.get("description") or "").strip()
             if args.dry_run:
                 print(f"    [dry-run] itinerary item {item}")
-                if step_desc:
-                    print(f"    [dry-run] day comment: {step_desc[:60]!r}")
             else:
                 try:
-                    created = client.request("POST", f"/api/collections/{coll_id}/itinerary-items/", json_body=item)
+                    client.request("POST", f"/api/collections/{coll_id}/itinerary-items/", json_body=item)
                 except ApiError as e:
                     if e.status == 400 and start:
                         # day-based trip: use 1-based day index instead of a date
                         day_index = max(1, (start.date() - start_dt.date()).days + 1)
                         item = {"content_type": "visit", "object_id": visit_id, "day_index": day_index, "order": idx}
-                        created = client.request("POST", f"/api/collections/{coll_id}/itinerary-items/", json_body=item)
+                        client.request("POST", f"/api/collections/{coll_id}/itinerary-items/", json_body=item)
                     else:
                         raise
                 print(f"    itinerary day {item.get('date') or item.get('day_index')}")
-                if step_desc and isinstance(created, dict) and created.get("id"):
-                    client.request(
-                        "POST",
-                        f"/api/collections/{coll_id}/comments/",
-                        json_body={"thread": "plan", "placement": created["id"], "body": step_desc},
-                    )
-                    print(f"    day comment: {step_desc[:60]!r}")
 
     # 4. upload photos to their locations
     cover_image_id = None
@@ -750,76 +740,41 @@ def coalesce_visits(client, args):
     print("coalesce done.")
 
 
-def move_notes_to_day_comments(client, args):
-    """Move polarsteps step texts into day-related plan comments (repair mode).
+def drop_day_comments(client, args):
+    """Delete the plan-thread comments this tool created on imported trips.
 
-    The import put each step's text on the location description (and coalescing merged
-    some into visit notes). That text is "what we did", not a place description, so this:
-      * posts each step's text as a plan comment attached to its day-plan entry
-        (``placement`` = itinerary item, day is derived from it),
-      * clears the location description,
-      * strips the step texts from visit notes, keeping the provenance lines.
-    Idempotent via the state file (day_comments / cleared_descriptions / cleaned_visits).
+    Step texts live on the visits now, so the day comments are dropped. Deletes every
+    plan comment of every imported collection (and clears the state's day_comments map).
     """
     state = args._state
-    merges = state.get("merges", {})
-    day_comments = state.setdefault("day_comments", {})
-    cleared = state.setdefault("cleared_descriptions", [])
-
     for trip_dir, tstate in state.get("trips", {}).items():
-        trip_path = os.path.join(args.export_dir, "trip", trip_dir, "trip.json")
-        if not os.path.isfile(trip_path):
-            print(f"[warn] no export for {trip_dir} — skipped")
-            continue
-        trip = load_json(trip_path)
-        tz = ZoneInfo(trip.get("timezone_id") or "UTC")
         coll_id = tstate.get("collection_id")
         if not coll_id:
             continue
-        items = client.request("GET", f"/api/collections/{coll_id}/itinerary-items")
-        items = items if isinstance(items, list) else items.get("results", [])
-        done = day_comments.setdefault(trip_dir, {})
+        res = client.request("GET", f"/api/collections/{coll_id}/comments/")
+        found: list = []
 
-        for step in trip["all_steps"]:
-            desc = (step.get("description") or "").strip()
-            entry = tstate["steps"].get(str(step["id"]))
-            if not desc or not entry or str(step["id"]) in done:
-                continue
-            loc_id = merges.get(entry["location_id"], entry["location_id"])
-            date = epoch_to_local(step["start_time"], tz).date().isoformat() if step.get("start_time") else None
-            # exact day match, or the spanning item of a coalesced multi-day run
-            cands = [
-                it for it in items if it.get("object_id") == loc_id and it.get("date") and date and it["date"] <= date
-            ]
-            item = max(cands, key=lambda it: it["date"]) if cands else None
-            if not item:
-                print(f"  [warn] no day-plan item for step {step['id']} ({step.get('name')!r}) — skipped")
-                continue
+        def walk(x, out):
+            if isinstance(x, dict):
+                if "body" in x:
+                    out.append(x)
+                for v in x.values():
+                    walk(v, out)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v, out)
+
+        walk(res, found)
+        plan_comments = [c for c in found if not c.get("is_story") and c.get("id")]
+        for c in plan_comments:
             if args.dry_run:
-                print(f"  [dry-run] day comment on {trip_dir} {date}: {desc[:60]!r}")
+                print(f"  [dry-run] DELETE comment {c['id']} ({c['body'][:40]!r})")
                 continue
-            resp = client.request(
-                "POST",
-                f"/api/collections/{coll_id}/comments/",
-                json_body={"thread": "plan", "placement": item["id"], "body": desc},
-            )
-            done[str(step["id"])] = resp.get("id") if isinstance(resp, dict) else None
-            save_state(args)
-            print(f"  day comment for step {step['id']} ({step.get('name')}, {date})")
-
-        # clear place descriptions that hold step text
-        loc_ids = {merges.get(e["location_id"], e["location_id"]) for e in tstate["steps"].values()}
-        for loc_id in loc_ids:
-            if loc_id in cleared or args.dry_run:
-                continue
-            detail = client.request("GET", f"/api/locations/{loc_id}") or {}
-            if (detail.get("description") or "").strip():
-                client.request("PATCH", f"/api/locations/{loc_id}", json_body={"description": None})
-                print(f"  cleared location description of {detail.get('name')!r}")
-            cleared.append(loc_id)
-            save_state(args)
-
-    print("move-notes done.")
+            client.request("DELETE", f"/api/comments/{c['id']}")
+            print(f"  deleted comment {c['id']} on {trip_dir}: {c['body'][:40]!r}")
+    state["day_comments"] = {}
+    save_state(args)
+    print("day comments dropped.")
 
 
 def notes_to_visits(client, args):
@@ -945,11 +900,10 @@ def main():
         "concatenating all notes, and set the day-plan span_end_index",
     )
     p.add_argument(
-        "--move-notes-to-day-comments",
+        "--drop-day-comments",
         action="store_true",
-        help="do not import; move polarsteps step texts from location descriptions / visit "
-        "notes into day-related plan comments on each step's day-plan entry, and clear "
-        "the location descriptions",
+        help="do not import; delete the plan-thread comments created on imported trips "
+        "(step texts live on the visits now)",
     )
     p.add_argument(
         "--notes-to-visits",
@@ -999,8 +953,8 @@ def main():
         coalesce_visits(client, args)
         return
 
-    if args.move_notes_to_day_comments:
-        move_notes_to_day_comments(client, args)
+    if args.drop_day_comments:
+        drop_day_comments(client, args)
         return
 
     if args.notes_to_visits:

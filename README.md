@@ -11,7 +11,7 @@ For every trip in the Polarsteps `user_data` export it creates in AdventureLog:
 |---|---|---|
 | trip (`trip/<name>/trip.json`) | trip (collection, `type: "trip"`) with start/end date, timezone, summary | `POST /api/collections/` |
 | step (`all_steps[]`) | location with lat/lon and a **visit** at the step's start time — reusing an existing matching place if one exists (dedupe) | `POST /api/locations/check-duplicates/`, then `POST /api/locations/` or `POST /api/locations/{id}/collections/{cid}/`, then `POST /api/visits/` |
-| step text (`description`) | **visit notes** ("what we did" belongs to the visit, never to the place) + day-related **plan comment** on the step's day-plan entry | `POST /api/visits/` (`notes`), `POST /api/collections/{cid}/comments/` with `placement` = itinerary item |
+| step text (`description`) | **visit notes** ("what we did" belongs to the visit, never to the place; one dated line per step) — no comments, no location description | `POST /api/visits/` (`notes`) |
 | step day | itinerary item placing the visit on the matching trip day | `POST /api/collections/{id}/itinerary-items/` |
 | photo (`media.json` + `photos/*.jpg`) | image attached to the step's location | `POST /api/images/` (multipart) |
 | trip cover photo | primary image of the collection (best effort) | `PATCH /api/collections/{id}/` |
@@ -60,10 +60,8 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
 --coalesce-visits         merge consecutive same-place steps of each trip into one multi-day
                           visit (first step start .. next different step start), concatenating
                           all visit notes; the day-plan entry gets span_end_index
---move-notes-to-day-comments
-                          repair mode: post each step's text as a day-related plan comment on
-                          its day-plan entry, clear location descriptions, and strip step texts
-                          from visit notes
+--drop-day-comments       repair mode: delete the plan-thread comments created on
+                          imported trips (step texts live on the visits now)
 --notes-to-visits         put the step texts on the visits (notes, one dated line per
                           step) and clear location descriptions — step text is "what we
                           did", never a place description
@@ -94,28 +92,16 @@ the copy with the most photos/visits: visits, day-plan placements, photos (re-up
 the export) and collection memberships are moved over, then the duplicate is deleted. The
 state file is updated so re-runs stay consistent. Use `--dedupe --dry-run` to preview.
 
-## Step texts as day comments
+## Step texts live on the visits
 
-A Polarsteps step description is what you did that day, not a description of the place.
-The importer therefore does **not** put it on the location; it posts it as a comment in
-the trip's *plan* thread attached to that day's plan entry (`placement` = itinerary item,
-so it shows on the right day):
-
-```
-POST /api/collections/{id}/comments/  {"thread": "plan", "placement": "<item uuid>", "body": "..."}
-```
-
-For data imported before this behaviour, run the repair mode (idempotent, `--dry-run`
-supported). Complementary to the day comments, the step texts also live in the **visit notes**
-(one dated line per step; multi-day stays share one visit). Location descriptions are
-left empty — a polarsteps step text is "what we did", never a description of the place:
+A Polarsteps step description is what you did that day, never a description of the place.
+The importer therefore never writes it to the location description and creates no comments:
+it goes to the visit's `notes` (one dated line per step; a multi-day stay shares one visit
+and gets all its days in that visit's notes). To clean up data imported with older versions:
 
 ```bash
-python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --notes-to-visits
-```
-
-```bash
-python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --move-notes-to-day-comments
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --notes-to-visits      # texts -> visit notes, clear location descriptions
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --drop-day-comments    # delete plan comments
 ```
 
 ## Multi-day stays

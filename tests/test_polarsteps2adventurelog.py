@@ -30,6 +30,7 @@ class FakeClient:
         self.visits_list = []
         self.visit_details: dict[str, dict] = {}
         self.items = {}  # collection id -> list of itinerary items
+        self.comments_list = []
         self._n = 0
 
     def _next_id(self, prefix):
@@ -70,6 +71,8 @@ class FakeClient:
             return {"id": self._next_id("img")}
         if method == "POST" and "/comments/" in path:
             return {"id": self._next_id("comment")}
+        if method == "GET" and "/comments/" in path:
+            return {"plan": {"comments": self.comments_list}}
         if method == "GET" and path.startswith("/api/locations/") and "page_size" in path:
             return {"results": self.locations}
         if method == "GET" and path.startswith("/api/locations/"):
@@ -230,11 +233,9 @@ class ImportTripTest(unittest.TestCase):
         self.assertEqual(loc["latitude"], 50.9738)
         self.assertEqual(loc["collections"], ["coll-1"])
         self.assertNotIn("description", loc)  # step text is not a place description
-        comments = self.client.posts("/comments/")
-        self.assertEqual(len(comments), 1)  # only step 12 has a description
-        self.assertEqual(comments[0][2]["body"], "hübsch")
-        self.assertEqual(comments[0][2]["thread"], "plan")
-        self.assertTrue(comments[0][2]["placement"])  # attached to the day-plan entry
+        self.assertEqual(len(self.client.posts("/comments/")), 0)  # no day comments; text is in visit notes
+        visit = self.client.posts_exact("/api/visits/")[1][2]
+        self.assertEqual(visit["notes"], "hübsch")  # step 12's text is on its visit
         visit = self.client.posts_exact("/api/visits/")[0][2]
         self.assertEqual(visit["start_date"], "2026-04-03T12:00:00+02:00")
 
@@ -382,12 +383,11 @@ class MergeDuplicatesTest(unittest.TestCase):
             self.assertEqual(state["trips"]["t1"]["steps"]["1"]["location_id"], "loc-keep")
 
 
-class MoveNotesToDayCommentsTest(unittest.TestCase):
-    def test_step_text_becomes_day_comment_and_descriptions_cleared(self):
+class DropDayCommentsTest(unittest.TestCase):
+    def test_plan_comments_are_deleted(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            steps = [make_step(1, "Cannobio", 46.07, 8.69, 1775210400.0, desc="Wir waren einkaufen")]
-            make_export(root, steps)
+            make_export(root, [make_step(1, "Cannobio", 46.07, 8.69, 1775210400.0, desc="Tag 1")])
             state = {
                 "trips": {
                     "t1": {
@@ -396,36 +396,19 @@ class MoveNotesToDayCommentsTest(unittest.TestCase):
                         "media": {},
                     }
                 },
+                "day_comments": {"t1": {"1": "comment-1"}},
             }
             args = make_args(root / "user_data", root / "state.json", state)
             client = FakeClient()
-            client.items = {
-                "coll-1": [
-                    {"id": "i1", "object_id": "loc-a", "date": "2026-04-03", "day_index": 1},
-                ]
-            }
-            client.loc_details = {
-                "loc-a": {
-                    "id": "loc-a",
-                    "name": "Cannobio",
-                    "description": "Wir waren einkaufen",
-                    "visits": [],
-                    "images": [],
-                }
-            }
-            client.visit_details = {
-                "visit-1": {"id": "visit-1", "notes": "Imported from Polarsteps (step 1)\nWir waren einkaufen"}
-            }
-            p2a.move_notes_to_day_comments(client, args)
-            comments = client.posts("/comments/")
-            self.assertEqual(len(comments), 1)
-            self.assertEqual(comments[0][2], {"thread": "plan", "placement": "i1", "body": "Wir waren einkaufen"})
-            loc_patch = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/locations/loc-a"]
-            self.assertEqual(loc_patch[0][2], {"description": None})
-            self.assertIn("1", state["day_comments"]["t1"])
-            # idempotent: second run posts nothing new
-            p2a.move_notes_to_day_comments(client, args)
-            self.assertEqual(len(client.posts("/comments/")), 1)
+            client.comments_list = [
+                {"id": "comment-1", "body": "Tag 1", "is_story": False, "day_index": 1},
+                {"id": "comment-2", "body": "story note", "is_story": True},
+            ]
+            p2a.drop_day_comments(client, args)
+            deletes = [c for c in client.calls if c[0] == "DELETE"]
+            self.assertIn(("DELETE", "/api/comments/comment-1", None, None), deletes)
+            self.assertNotIn(("DELETE", "/api/comments/comment-2", None, None), deletes)  # story kept
+            self.assertEqual(state["day_comments"], {})
 
 
 class NotesToVisitsTest(unittest.TestCase):
