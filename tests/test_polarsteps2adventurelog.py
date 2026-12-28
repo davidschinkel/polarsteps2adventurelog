@@ -88,6 +88,10 @@ class FakeClient:
             return self.items.get(cid, [])
         if method == "GET" and path.startswith("/api/collections/"):
             return self.collections[path.rsplit("/", 1)[-1]]
+        if method == "PATCH" and path.startswith("/api/collections/") and path.count("/") == 3:
+            cid = path.rsplit("/", 1)[-1]
+            self.collections[cid].update(body)
+            return self.collections[cid]
         if method == "POST" and path == "/api/notes/":
             n = {"id": self._next_id("note"), "name": body.get("name"), "content": body.get("content")}
             self.note_details[n["id"]] = n
@@ -634,6 +638,9 @@ class StoryNotesTest(unittest.TestCase):
             client = FakeClient()
             client.collections["coll-1"] = self._collection()
             p2a.story_notes(client, args)
+            # story group 'note_text' enabled so the Story tab renders the note texts
+            patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/collections/coll-1"]
+            self.assertEqual(patches[0][2], {"story_groups": {"note_text": True}})
             notes = client.note_details
             self.assertEqual(len(notes), 2)  # 05-15, 05-16 (undated tail -> visit day 05-15)
             contents = sorted(n["content"] for n in notes.values())
@@ -644,13 +651,16 @@ class StoryNotesTest(unittest.TestCase):
             self.assertTrue(all(c[2]["content_type"] == "note" for c in items))
             self.assertEqual(set(state["story_notes"]["t1"]), {"2026-05-15", "2026-05-16"})
 
-            # idempotent: re-run PATCHes instead of creating new notes
+            # idempotent: re-run PATCHes instead of creating new notes, and does not
+            # re-PATCH story_groups once note_text is enabled
             p2a.story_notes(client, args)
             self.assertEqual(len(client.note_details), 2)
             patches = [c for c in client.calls if c[0] == "PATCH" and c[1].startswith("/api/notes/")]
             self.assertEqual(len(patches), 2)
             posts = [c for c in client.calls if c[0] == "POST" and c[1] == "/api/notes/"]
             self.assertEqual(len(posts), 2)
+            coll_patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/collections/coll-1"]
+            self.assertEqual(len(coll_patches), 1)
 
     def test_drop_story_notes_removes_items_and_notes(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1061,6 +1061,17 @@ def story_notes(client, args):
         coll = client.request("GET", f"/api/collections/{coll_id}") or {}
         start_d, end_d = coll.get("start_date"), coll.get("end_date")
 
+        # the Story tab hides note texts unless the collection's story_groups enables
+        # 'note_text' — turn it on (merge with the existing groups, idempotent)
+        groups = dict(coll.get("story_groups") or {})
+        if not groups.get("note_text"):
+            if args.dry_run:
+                print(f"  [dry-run] {trip_dir}: would PATCH story_groups note_text=true")
+            else:
+                groups["note_text"] = True
+                client.request("PATCH", f"/api/collections/{coll_id}", json_body={"story_groups": groups})
+                print(f"  {trip_dir}: enabled story group 'note_text' (Story tab shows note texts)")
+
         by_day: dict[str, list[str]] = {}
         for loc in coll.get("locations") or []:
             place = (loc.get("name") or "").strip()

@@ -142,7 +142,9 @@ placed on that day in the itinerary. Each line is prefixed with the place name i
 python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --story-notes
 ```
 
-Open the trip in the web UI → **Story** tab. Re-running updates the existing notes in place
+Open the trip in the web UI → **Story** tab. The mode also enables the collection's
+`story_groups.note_text` flag via the API — in the Story settings the note text is hidden by
+default and would otherwise not render. Re-running updates the existing notes in place
 (state key `story_notes`); `--drop-story-notes` removes them again. The visit notes stay untouched
 — the day notes are a view over them, the visits remain the data of record.
 
