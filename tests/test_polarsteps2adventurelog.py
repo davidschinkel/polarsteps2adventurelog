@@ -32,6 +32,7 @@ class FakeClient:
         self.items = {}  # collection id -> list of itinerary items
         self.comments_list = []
         self.collections: dict[str, dict] = {}  # collection id -> detail dict
+        self.note_details: dict[str, dict] = {}  # note id -> note dict
         self._n = 0
 
     def _next_id(self, prefix):
@@ -87,6 +88,17 @@ class FakeClient:
             return self.items.get(cid, [])
         if method == "GET" and path.startswith("/api/collections/"):
             return self.collections[path.rsplit("/", 1)[-1]]
+        if method == "POST" and path == "/api/notes/":
+            n = {"id": self._next_id("note"), "name": body.get("name"), "content": body.get("content")}
+            self.note_details[n["id"]] = n
+            return n
+        if method == "PATCH" and path.startswith("/api/notes/"):
+            nid = path.rsplit("/", 1)[-1]
+            self.note_details[nid].update(body)
+            return self.note_details[nid]
+        if method == "DELETE" and path.startswith("/api/notes/"):
+            self.note_details.pop(path.rsplit("/", 1)[-1], None)
+            return None
         return {}
 
     def posts(self, path_fragment):
@@ -583,6 +595,87 @@ class TimelineTest(unittest.TestCase):
             # read-only against the server: GETs only
             self.assertTrue(client.calls)
             self.assertTrue(all(c[0] == "GET" for c in client.calls))
+
+
+class StoryNotesTest(unittest.TestCase):
+    def _state(self):
+        return {"trips": {"t1": {"collection_id": "coll-1", "steps": {}, "media": {}}}}
+
+    def _collection(self):
+        # one shared place, a multi-day visit with dated lines plus an undated line
+        return make_collection(
+            "coll-1",
+            "Testtrip",
+            [
+                {
+                    "id": "loc-1",
+                    "name": "Cannobio",
+                    "location": "Cannobio, Italy",
+                    "visits": [
+                        {
+                            "id": "v1",
+                            "start_date": "2026-05-15T08:00:00Z",
+                            "end_date": "2026-05-17T07:00:00Z",
+                            "timezone": "Europe/Rome",
+                            "notes": "2026-05-15: first day\n2026-05-16: second day\nundated tail",
+                        }
+                    ],
+                    "images": [],
+                }
+            ],
+        )
+
+    def test_creates_one_note_per_day_and_places_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            make_export(root, [make_step(1, "Cannobio", 46.0, 8.7, 1775210400.0)])
+            state = self._state()
+            args = make_args(root / "user_data", root / "state.json", state)
+            client = FakeClient()
+            client.collections["coll-1"] = self._collection()
+            p2a.story_notes(client, args)
+            notes = client.note_details
+            self.assertEqual(len(notes), 2)  # 05-15, 05-16 (undated tail -> visit day 05-15)
+            contents = sorted(n["content"] for n in notes.values())
+            self.assertEqual(contents[0], "**Cannobio**: first day\n**Cannobio**: undated tail")
+            self.assertEqual(contents[1], "**Cannobio**: second day")
+            items = [c for c in client.calls if c[0] == "POST" and "itinerary-items" in c[1]]
+            self.assertEqual(len(items), 2)
+            self.assertTrue(all(c[2]["content_type"] == "note" for c in items))
+            self.assertEqual(set(state["story_notes"]["t1"]), {"2026-05-15", "2026-05-16"})
+
+            # idempotent: re-run PATCHes instead of creating new notes
+            p2a.story_notes(client, args)
+            self.assertEqual(len(client.note_details), 2)
+            patches = [c for c in client.calls if c[0] == "PATCH" and c[1].startswith("/api/notes/")]
+            self.assertEqual(len(patches), 2)
+            posts = [c for c in client.calls if c[0] == "POST" and c[1] == "/api/notes/"]
+            self.assertEqual(len(posts), 2)
+
+    def test_drop_story_notes_removes_items_and_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            make_export(root, [make_step(1, "Cannobio", 46.0, 8.7, 1775210400.0)])
+            state = self._state()
+            args = make_args(root / "user_data", root / "state.json", state)
+            client = FakeClient()
+            client.collections["coll-1"] = self._collection()
+            client.items["coll-1"] = [
+                {"id": "it-1", "content_type": "note", "object_id": None, "date": "2026-05-15"},
+            ]
+            p2a.story_notes(client, args)
+            # simulate the placed items being visible on the collection
+            placed = [c[2]["object_id"] for c in client.calls if c[0] == "POST" and "itinerary-items" in c[1]]
+            client.items["coll-1"] = [
+                {"id": f"it-{i}", "content_type": "note", "object_id": oid, "date": "2026-05-15"}
+                for i, oid in enumerate(placed)
+            ]
+            p2a.drop_story_notes(client, args)
+            self.assertEqual(len(client.note_details), 0)
+            dels = [c for c in client.calls if c[0] == "DELETE"]
+            self.assertTrue(any("/api/notes/" in c[1] for c in dels))
+            self.assertTrue(any("itinerary-items" in c[1] for c in dels))
+            self.assertEqual(state["story_notes"]["t1"], {})
 
 
 if __name__ == "__main__":

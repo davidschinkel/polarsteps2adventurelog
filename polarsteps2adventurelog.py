@@ -30,6 +30,7 @@ import html
 import json
 import mimetypes
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -1036,6 +1037,117 @@ def export_timeline(client, args):
     print(render_timeline_text(trips_out))
 
 
+NOTE_LINE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}):\s*(.*)$")
+
+
+def story_notes(client, args):
+    """Create one Note per trip day so the Story tab is a chronological trip log.
+
+    AdventureLog's web UI shows visit notes only on each location's detail page; the
+    Story tab is the chronological view (one chapter per day: place cards with name,
+    address and photos, plus note entries rendered as markdown). This mode collects
+    each trip's visit notes, splits the dated note lines by their 'YYYY-MM-DD:' prefix
+    (multi-day stays spread over their days), and creates one Note per day placed on
+    that day in the itinerary. Idempotent: re-runs PATCH the existing notes
+    (state['story_notes'][trip][date] = note id).
+    """
+    state = args._state
+    sn_state = state.setdefault("story_notes", {})
+    for trip_dir, tstate in sorted(state.get("trips", {}).items()):
+        coll_id = tstate.get("collection_id")
+        if not coll_id:
+            print(f"[warn] {trip_dir}: no collection in state — skipped")
+            continue
+        coll = client.request("GET", f"/api/collections/{coll_id}") or {}
+        start_d, end_d = coll.get("start_date"), coll.get("end_date")
+
+        by_day: dict[str, list[str]] = {}
+        for loc in coll.get("locations") or []:
+            place = (loc.get("name") or "").strip()
+            for v in loc.get("visits") or []:
+                vdate = visit_local_date(v)
+                if not vdate:
+                    continue
+                if start_d and end_d and not (start_d <= vdate <= end_d):
+                    continue  # visit of another trip at this shared location
+                for line in (v.get("notes") or "").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    m = NOTE_LINE_RE.match(line)
+                    day, text = (m.group(1), m.group(2)) if m else (vdate, line)
+                    if start_d and end_d and not (start_d <= day <= end_d):
+                        day = vdate
+                    by_day.setdefault(day, []).append(f"**{place}**: {text}" if place else text)
+
+        if not by_day:
+            print(f"[{trip_dir}] no visit notes — nothing to do")
+            continue
+
+        items = client.request("GET", f"/api/collections/{coll_id}/itinerary-items")
+        items = items if isinstance(items, list) else items.get("results", [])
+        placed_notes = {it.get("object_id") for it in items if it.get("content_type") == "note"}
+
+        trip_notes = sn_state.setdefault(trip_dir, {})
+        for day in sorted(by_day):
+            content = "\n".join(by_day[day])
+            note_id = trip_notes.get(day)
+            if args.dry_run:
+                action = f"update {note_id}" if note_id else "create"
+                print(f"  [dry-run] {trip_dir} {day}: note {action} ({len(by_day[day])} line(s))")
+                continue
+            if note_id:
+                client.request("PATCH", f"/api/notes/{note_id}", json_body={"name": day, "content": content})
+                print(f"  {trip_dir} {day}: updated note {note_id} ({len(by_day[day])} line(s))")
+            else:
+                note = client.request(
+                    "POST",
+                    "/api/notes/",
+                    json_body={"name": day, "content": content, "date": day, "collection": coll_id},
+                )
+                note_id = note["id"] if note else None
+                trip_notes[day] = note_id
+                print(f"  {trip_dir} {day}: created note {note_id} ({len(by_day[day])} line(s))")
+            if note_id and note_id not in placed_notes:
+                item = {"content_type": "note", "object_id": note_id, "order": 900, "date": day}
+                try:
+                    client.request("POST", f"/api/collections/{coll_id}/itinerary-items/", json_body=item)
+                except ApiError as e:
+                    if e.status == 400 and start_d:
+                        first = datetime.fromisoformat(str(start_d)).date()
+                        day_gap = (datetime.fromisoformat(day).date() - first).days
+                        day_index = max(1, day_gap + 1)
+                        item = {"content_type": "note", "object_id": note_id, "order": 900, "day_index": day_index}
+                        client.request("POST", f"/api/collections/{coll_id}/itinerary-items/", json_body=item)
+                    else:
+                        raise
+                save_state(args)
+    print("story notes done.")
+
+
+def drop_story_notes(client, args):
+    """Remove the per-day story notes this tool created (state['story_notes'])."""
+    state = args._state
+    sn_state = state.get("story_notes", {})
+    for trip_dir, notes in sn_state.items():
+        coll_id = (state.get("trips", {}).get(trip_dir) or {}).get("collection_id")
+        for day, note_id in list(notes.items()):
+            if args.dry_run:
+                print(f"  [dry-run] DELETE note {note_id} ({trip_dir} {day})")
+                continue
+            if coll_id:
+                items = client.request("GET", f"/api/collections/{coll_id}/itinerary-items")
+                items = items if isinstance(items, list) else items.get("results", [])
+                for it in items:
+                    if it.get("content_type") == "note" and it.get("object_id") == note_id:
+                        client.request("DELETE", f"/api/collections/{coll_id}/itinerary-items/{it['id']}")
+            client.request("DELETE", f"/api/notes/{note_id}")
+            del notes[day]
+            print(f"  deleted note {note_id} ({trip_dir} {day})")
+            save_state(args)
+    print("story notes dropped.")
+
+
 def main():
     p = argparse.ArgumentParser(description="Import a Polarsteps user_data export into AdventureLog via the REST API.")
     p.add_argument("--export-dir", required=True, help="polarsteps user_data folder (contains trip/ and user/)")
@@ -1103,6 +1215,18 @@ def main():
         "the bare country name (e.g. 'Germany') to '<name>, <country>'",
     )
     p.add_argument(
+        "--story-notes",
+        action="store_true",
+        help="do not import; create one note per trip day from the visit notes and place "
+        "it on that day, so the trip's Story tab is a chronological log (place cards "
+        "with photos + the day's text). Idempotent: re-runs update the existing notes",
+    )
+    p.add_argument(
+        "--drop-story-notes",
+        action="store_true",
+        help="do not import; delete the per-day story notes created by --story-notes",
+    )
+    p.add_argument(
         "--export-timeline",
         action="store_true",
         help="do not import; read the imported trips back and write a chronological "
@@ -1159,6 +1283,14 @@ def main():
 
     if args.fix_location_labels:
         fix_location_labels(client, args)
+        return
+
+    if args.story_notes:
+        story_notes(client, args)
+        return
+
+    if args.drop_story_notes:
+        drop_story_notes(client, args)
         return
 
     if args.export_timeline:

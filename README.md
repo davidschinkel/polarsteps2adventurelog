@@ -66,6 +66,12 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
                           step) and clear location descriptions — step text is "what we
                           did", never a place description
 --no-dedupe               during import, always create a new location per step
+--story-notes             do not import; create one note per trip day from the visit
+                          notes and place it on that day, so the trip's Story tab is a
+                          chronological log (place cards with photos + the day's text).
+                          Idempotent: re-runs update the existing notes
+--drop-story-notes        do not import; delete the per-day story notes created by
+                          --story-notes
 --export-timeline         do not import; write a chronological overview of the imported
                           trips (date, place, photos, visit notes) to a self-contained
                           HTML file and print a plain-text version to stdout (read-only)
@@ -122,6 +128,23 @@ python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ..
 
 Runs are computed per trip, so the home town at the start and end of different trips stays
 separate visits. Use `--coalesce-visits --dry-run` to preview.
+
+## Chronological view in the web UI (Story tab)
+
+AdventureLog shows visit notes only on each location's detail page — there is no trip-level
+list of them. The **Story** tab of a trip is the chronological view: one chapter per day with
+place cards (name, address, photo mosaic) plus note entries rendered as markdown. `--story-notes`
+feeds it: for every imported trip it collects the visit notes, splits the dated lines by their
+`YYYY-MM-DD:` prefix (so a multi-day stay spreads over its days), and creates one Note per day
+placed on that day in the itinerary. Each line is prefixed with the place name in bold.
+
+```bash
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --story-notes
+```
+
+Open the trip in the web UI → **Story** tab. Re-running updates the existing notes in place
+(state key `story_notes`); `--drop-story-notes` removes them again. The visit notes stay untouched
+— the day notes are a view over them, the visits remain the data of record.
 
 ## Chronological timeline export
 
