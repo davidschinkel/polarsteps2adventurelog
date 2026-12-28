@@ -31,6 +31,7 @@ class FakeClient:
         self.visit_details: dict[str, dict] = {}
         self.items = {}  # collection id -> list of itinerary items
         self.comments_list = []
+        self.collections: dict[str, dict] = {}  # collection id -> detail dict
         self._n = 0
 
     def _next_id(self, prefix):
@@ -84,6 +85,8 @@ class FakeClient:
         if method == "GET" and "itinerary-items" in path:
             cid = path.split("/")[3]
             return self.items.get(cid, [])
+        if method == "GET" and path.startswith("/api/collections/"):
+            return self.collections[path.rsplit("/", 1)[-1]]
         return {}
 
     def posts(self, path_fragment):
@@ -481,6 +484,105 @@ class FixLocationLabelsTest(unittest.TestCase):
             p2a.fix_location_labels(client, args)
             patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/locations/loc-a"]
             self.assertEqual(len(patches), 1)
+
+
+def make_collection(cid, name, locations):
+    return {
+        "id": cid,
+        "name": name,
+        "type": "trip",
+        "start_date": "2026-05-14",
+        "end_date": "2026-05-17",
+        "timezone": "Europe/Berlin",
+        "locations": locations,
+    }
+
+
+class TimelineTest(unittest.TestCase):
+    def _collection(self):
+        # two places, visits deliberately out of chronological order
+        return make_collection(
+            "coll-1",
+            "Testtrip",
+            [
+                {
+                    "id": "loc-b",
+                    "name": "Cannobio <b>",
+                    "location": "Cannobio, Italy",
+                    "visits": [
+                        {
+                            "id": "v2",
+                            "start_date": "2026-05-15T08:00:00Z",
+                            "end_date": "2026-05-18T07:00:00Z",
+                            "timezone": "Europe/Rome",
+                            "notes": "2026-05-15: first day\n2026-05-16: second day",
+                        }
+                    ],
+                    "images": [{"id": "img-1", "image": "https://x.test/media/a.webp"}],
+                },
+                {
+                    "id": "loc-a",
+                    "name": "Ellwangen",
+                    "location": "Ellwangen, Germany",
+                    "visits": [
+                        {
+                            "id": "v1",
+                            "start_date": "2026-05-14T11:00:00Z",
+                            "end_date": None,
+                            "timezone": "Europe/Berlin",
+                            "notes": "2026-05-14: arrival",
+                        },
+                        {
+                            # belongs to another trip sharing this location — outside this trip's dates
+                            "id": "v9",
+                            "start_date": "2026-06-01T11:00:00Z",
+                            "end_date": None,
+                            "timezone": "Europe/Berlin",
+                            "notes": "other trip",
+                        },
+                    ],
+                    "images": [],
+                },
+            ],
+        )
+
+    def test_build_timeline_sorts_visits_chronologically(self):
+        entries = p2a.build_timeline(self._collection())
+        self.assertEqual([e["name"] for e in entries], ["Ellwangen", "Cannobio <b>"])
+        # the visit outside the trip's date range (shared location, other trip) is excluded
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]["date"], "2026-05-14")
+        # multi-day visit: end date differs from start date in the visit timezone
+        self.assertEqual(entries[1]["date"], "2026-05-15 – 2026-05-18")
+        self.assertEqual(len(entries[1]["images"]), 1)
+
+    def test_render_html_escapes_and_embeds(self):
+        trips = [{"dir": "t1", "collection": self._collection(), "entries": p2a.build_timeline(self._collection())}]
+        doc = p2a.render_timeline_html(trips, lambda im: "data:image/webp;base64,AAAA")
+        self.assertIn("Cannobio &lt;b&gt;", doc)  # name is HTML-escaped
+        self.assertNotIn("Cannobio <b>", doc)
+        self.assertIn("2026-05-15: first day\n2026-05-16: second day", doc)
+        self.assertIn("src='data:image/webp;base64,AAAA'", doc)
+
+    def test_export_timeline_is_read_only_and_writes_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            make_export(root, [make_step(1, "Ellwangen", 48.95, 10.18, 1775210400.0)])
+            out = root / "timeline.html"
+            state = {"trips": {"t1": {"collection_id": "coll-1", "steps": {}, "media": {}}}}
+            args = make_args(
+                root / "user_data", root / "state.json", state, export_timeline=True, timeline_output=str(out)
+            )
+            client = FakeClient()
+            client.collections["coll-1"] = self._collection()
+            p2a.export_timeline(client, args)
+            self.assertTrue(out.is_file())
+            doc = out.read_text()
+            self.assertIn("Testtrip", doc)
+            self.assertIn("Ellwangen", doc)
+            # read-only against the server: GETs only
+            self.assertTrue(client.calls)
+            self.assertTrue(all(c[0] == "GET" for c in client.calls))
 
 
 if __name__ == "__main__":

@@ -66,6 +66,10 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
                           step) and clear location descriptions — step text is "what we
                           did", never a place description
 --no-dedupe               during import, always create a new location per step
+--export-timeline         do not import; write a chronological overview of the imported
+                          trips (date, place, photos, visit notes) to a self-contained
+                          HTML file and print a plain-text version to stdout (read-only)
+--timeline-output PATH    output file for --export-timeline (default: timeline.html)
 --dry-run                 print the planned API calls without writing anything
 --state-file PATH         state file for idempotent re-runs
                           (default: .polarsteps2adventurelog-state.json)
@@ -118,6 +122,26 @@ python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ..
 
 Runs are computed per trip, so the home town at the start and end of different trips stays
 separate visits. Use `--coalesce-visits --dry-run` to preview.
+
+## Chronological timeline export
+
+The AdventureLog web UI shows visit notes only on each location's detail page; there is no
+trip-level chronological list. `--export-timeline` fills that gap — read-only against the
+server, it writes one self-contained HTML file (default `./timeline.html`) with every trip
+and, per trip, every visit in chronological order: date (in the visit's timezone, multi-day
+stays as a range), place name + address, photos and the visit notes. Photos are embedded
+from the local export as data URIs when available (so the file also works offline), otherwise
+the AdventureLog media URL is linked. A plain-text version is printed to stdout.
+
+```bash
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... \
+    --export-timeline --timeline-output timeline.html
+# then open it in any browser:
+xdg-open timeline.html   # or just: file:///.../timeline.html
+```
+
+Visits of a location shared between trips (e.g. the home town) are attributed to the trip
+whose date range contains the visit start.
 
 ## Troubleshooting
 

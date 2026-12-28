@@ -25,6 +25,8 @@ Requires Python 3.9+ (stdlib only).
 """
 
 import argparse
+import base64
+import html
 import json
 import mimetypes
 import os
@@ -34,6 +36,7 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime
+from datetime import timezone as dt_timezone
 from zoneinfo import ZoneInfo
 
 DEFAULT_STATE_FILE = ".polarsteps2adventurelog-state.json"
@@ -852,6 +855,187 @@ def fix_location_labels(client, args):
     print("location labels fixed.")
 
 
+def parse_iso(value):
+    """Parse an ISO timestamp from the API ('...Z' or with offset); None-safe."""
+    if not value:
+        return None
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def visit_date_label(visit):
+    """Human date label for a visit in its own timezone, e.g. '2026-05-14' or '2026-05-14 – 2026-05-17'."""
+    try:
+        tz = ZoneInfo(visit.get("timezone") or "UTC")
+    except Exception:
+        tz = dt_timezone.utc
+    start = parse_iso(visit.get("start_date"))
+    end = parse_iso(visit.get("end_date"))
+    sd = start.astimezone(tz).date() if start else None
+    ed = end.astimezone(tz).date() if end else None
+    if sd and ed and ed != sd:
+        return f"{sd} – {ed}"
+    return str(sd) if sd else "(no date)"
+
+
+def visit_local_date(visit):
+    """Start date of a visit as ISO date in the visit's own timezone (None if unknown)."""
+    start = parse_iso(visit.get("start_date"))
+    if not start:
+        return None
+    try:
+        tz = ZoneInfo(visit.get("timezone") or "UTC")
+    except Exception:
+        tz = dt_timezone.utc
+    return start.astimezone(tz).date().isoformat()
+
+
+def build_timeline(collection):
+    """Chronological visit entries for one trip collection.
+
+    The collection detail embeds its locations, each with its visits and images.
+    A location shared by several trips (e.g. the home town) carries all their visits,
+    so visits outside the trip's start/end dates are filtered out. Returns a list of
+    dicts sorted by visit start: date label, place, notes, images.
+    """
+    start_d = collection.get("start_date")
+    end_d = collection.get("end_date")
+
+    def in_trip(visit):
+        if not start_d or not end_d:
+            return True
+        d = visit_local_date(visit)
+        return d is None or start_d <= d <= end_d
+
+    entries = [
+        {
+            "location_id": loc.get("id"),
+            "name": (loc.get("name") or "").strip(),
+            "address": (loc.get("location") or "").strip(),
+            "date": visit_date_label(visit),
+            "start": visit.get("start_date") or "",
+            "notes": (visit.get("notes") or "").strip(),
+            "images": loc.get("images") or [],
+        }
+        for loc in collection.get("locations") or []
+        for visit in loc.get("visits") or []
+        if in_trip(visit)
+    ]
+    entries.sort(key=lambda e: e["start"])
+    return entries
+
+
+TIMELINE_CSS = """
+body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 860px; padding: 1.5rem; color: #1e293b; }
+h1 { font-size: 1.6rem; }
+h2 { font-size: 1.25rem; margin-top: 2.2rem; border-bottom: 2px solid #cbd5e1; padding-bottom: .3rem; }
+.trip-meta { color: #64748b; font-size: .9rem; }
+.entry { border: 1px solid #e2e8f0; border-radius: .6rem; padding: .9rem 1rem; margin: .8rem 0; }
+.entry .date { font-weight: 600; }
+.entry .place { font-size: 1.05rem; font-weight: 600; }
+.entry .address { color: #64748b; font-size: .85rem; }
+.notes { white-space: pre-wrap; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: .4rem;
+         padding: .5rem .7rem; margin: .6rem 0 0; font-size: .92rem; }
+.photos { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
+.photos img { width: 140px; height: 140px; object-fit: cover; border-radius: .4rem; }
+"""
+
+
+def render_timeline_html(trips, photo_src):
+    """Render the timeline as one self-contained HTML document.
+
+    trips: list of {"dir", "collection", "entries"}; photo_src(image) -> src URL/data URI.
+    """
+    parts = [
+        "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>",
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>",
+        "<title>Polarsteps timeline</title><style>",
+        TIMELINE_CSS,
+        "</style></head><body><h1>Polarsteps timeline</h1>",
+    ]
+    for t in trips:
+        coll = t["collection"]
+        parts.append(
+            f"<h2>{html.escape(str(coll.get('name') or t['dir']))}</h2>"
+            f"<p class='trip-meta'>{html.escape(str(coll.get('start_date') or ''))}"
+            f" – {html.escape(str(coll.get('end_date') or ''))}"
+            f" · {html.escape(str(coll.get('timezone') or ''))}</p>"
+        )
+        for e in t["entries"]:
+            title = html.escape(e["name"] or "(unnamed place)")
+            addr = f"<div class='address'>{html.escape(e['address'])}</div>" if e["address"] else ""
+            notes = f"<pre class='notes'>{html.escape(e['notes'])}</pre>" if e["notes"] else ""
+            photos = "".join(
+                f"<img loading='lazy' src='{html.escape(photo_src(im), quote=True)}' alt=''>" for im in e["images"]
+            )
+            photos_html = f"<div class='photos'>{photos}</div>" if photos else ""
+            parts.append(
+                f"<div class='entry'><div class='date'>{html.escape(e['date'])}</div>"
+                f"<div class='place'>{title}</div>{addr}{notes}{photos_html}</div>"
+            )
+    parts.append("</body></html>")
+    return "\n".join(parts)
+
+
+def render_timeline_text(trips):
+    """Plain-text timeline (also printed to stdout)."""
+    lines = []
+    for t in trips:
+        coll = t["collection"]
+        lines.append(f"== {coll.get('name') or t['dir']} ({coll.get('start_date')} – {coll.get('end_date')}) ==")
+        for e in t["entries"]:
+            head = f"  {e['date']}  {e['name']}"
+            if e["address"]:
+                head += f" — {e['address']}"
+            if e["images"]:
+                head += f"  [{len(e['images'])} photo(s)]"
+            lines.append(head)
+            lines.extend(f"      {note_line.strip()}" for note_line in e["notes"].splitlines() if note_line.strip())
+        lines.append("")
+    return "\n".join(lines)
+
+
+def export_timeline(client, args):
+    """Read-only: build a chronological overview of the imported trips.
+
+    Creates one self-contained HTML file (default ./timeline.html) with, per trip,
+    every visit in chronological order: date, place, photos, notes. Photos are
+    embedded from the local export when possible (so the file also works offline),
+    otherwise the AdventureLog media URL is used. A plain-text version is printed
+    to stdout. Nothing is written to the server.
+    """
+    state = args._state
+    img_files = image_file_map(state, args.export_dir)
+    trips_out = []
+    for trip_dir, tstate in sorted(state.get("trips", {}).items()):
+        if args.trips and trip_dir not in args.trips and str(tstate.get("collection_id")) not in args.trips:
+            continue
+        coll_id = tstate.get("collection_id")
+        if not coll_id:
+            print(f"[warn] {trip_dir}: no collection in state — skipped")
+            continue
+        coll = client.request("GET", f"/api/collections/{coll_id}") or {}
+        entries = build_timeline(coll)
+        trips_out.append({"dir": trip_dir, "collection": coll, "entries": entries})
+        print(f"[{trip_dir}] {coll.get('name')!r}: {len(entries)} visits")
+    if not trips_out:
+        raise SystemExit("no imported trips found in the state file — nothing to export")
+
+    def photo_src(image):
+        local = img_files.get(image.get("id"))
+        if local and os.path.isfile(local):
+            ctype = mimetypes.guess_type(local)[0] or "application/octet-stream"
+            with open(local, "rb") as f:
+                return f"data:{ctype};base64,{base64.b64encode(f.read()).decode('ascii')}"
+        return image.get("image") or ""
+
+    out_path = args.timeline_output
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(render_timeline_html(trips_out, photo_src))
+    print(f"\nHTML timeline written to {os.path.abspath(out_path)} — open it in any browser (file:// URL)")
+    print("\n--- text overview ---")
+    print(render_timeline_text(trips_out))
+
+
 def main():
     p = argparse.ArgumentParser(description="Import a Polarsteps user_data export into AdventureLog via the REST API.")
     p.add_argument("--export-dir", required=True, help="polarsteps user_data folder (contains trip/ and user/)")
@@ -918,6 +1102,18 @@ def main():
         help="do not import; repair the address line of places that were imported with "
         "the bare country name (e.g. 'Germany') to '<name>, <country>'",
     )
+    p.add_argument(
+        "--export-timeline",
+        action="store_true",
+        help="do not import; read the imported trips back and write a chronological "
+        "overview (date, place, photos, visit notes) to a self-contained HTML file; "
+        "a plain-text version is printed to stdout. Read-only against the server.",
+    )
+    p.add_argument(
+        "--timeline-output",
+        default="timeline.html",
+        help="output file for --export-timeline (default: timeline.html)",
+    )
     p.add_argument("--dry-run", action="store_true", help="print planned API calls without sending writes")
     p.add_argument(
         "--state-file",
@@ -963,6 +1159,10 @@ def main():
 
     if args.fix_location_labels:
         fix_location_labels(client, args)
+        return
+
+    if args.export_timeline:
+        export_timeline(client, args)
         return
 
     trips = find_trips(args.export_dir)
