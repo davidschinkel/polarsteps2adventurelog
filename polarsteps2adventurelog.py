@@ -1178,6 +1178,33 @@ def drop_story_notes(client, args):
     print("story notes dropped.")
 
 
+def clear_visit_notes(client, args):
+    """Clear the notes of all imported visits.
+
+    Once the per-day story notes exist (--story-notes), the visit notes are redundant —
+    the text shows on the location page and in the Story tab. This sets notes=None on
+    every imported visit (idempotent: only PATCHes when a note is set).
+    """
+    state = args._state
+    cleared = already = 0
+    for trip_dir, tstate in sorted(state.get("trips", {}).items()):
+        for step_id, entry in (tstate.get("steps") or {}).items():
+            vid = entry.get("visit_id")
+            if not vid:
+                continue
+            if args.dry_run:
+                print(f"  [dry-run] {trip_dir} step {step_id}: would clear visit {vid} notes")
+                continue
+            current = (client.request("GET", f"/api/visits/{vid}") or {}).get("notes")
+            if not (current or "").strip():
+                already += 1
+                continue
+            client.request("PATCH", f"/api/visits/{vid}", json_body={"notes": None})
+            cleared += 1
+            print(f"  {trip_dir} step {step_id}: cleared notes of visit {vid}")
+    print(f"visit notes cleared: {cleared} cleared, {already} already empty")
+
+
 def main():
     p = argparse.ArgumentParser(description="Import a Polarsteps user_data export into AdventureLog via the REST API.")
     p.add_argument("--export-dir", required=True, help="polarsteps user_data folder (contains trip/ and user/)")
@@ -1257,6 +1284,12 @@ def main():
         help="do not import; delete the per-day story notes created by --story-notes",
     )
     p.add_argument(
+        "--clear-visit-notes",
+        action="store_true",
+        help="do not import; clear the notes of all imported visits (the text lives in "
+        "the per-day story notes now, so the visit notes are redundant)",
+    )
+    p.add_argument(
         "--export-timeline",
         action="store_true",
         help="do not import; read the imported trips back and write a chronological "
@@ -1321,6 +1354,10 @@ def main():
 
     if args.drop_story_notes:
         drop_story_notes(client, args)
+        return
+
+    if args.clear_visit_notes:
+        clear_visit_notes(client, args)
         return
 
     if args.export_timeline:

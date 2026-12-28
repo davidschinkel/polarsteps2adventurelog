@@ -96,6 +96,10 @@ class FakeClient:
             n = {"id": self._next_id("note"), "name": body.get("name"), "content": body.get("content")}
             self.note_details[n["id"]] = n
             return n
+        if method == "PATCH" and path.startswith("/api/visits/"):
+            vid = path.rsplit("/", 1)[-1]
+            self.visit_details[vid].update(body)
+            return self.visit_details[vid]
         if method == "PATCH" and path.startswith("/api/notes/"):
             nid = path.rsplit("/", 1)[-1]
             self.note_details[nid].update(body)
@@ -738,6 +742,25 @@ class StoryNotesTest(unittest.TestCase):
             self.assertTrue(any("/api/notes/" in c[1] for c in dels))
             self.assertTrue(any("itinerary-items" in c[1] for c in dels))
             self.assertEqual(state["story_notes"]["t1"], {})
+
+
+class ClearVisitNotesTest(unittest.TestCase):
+    def test_visit_notes_are_cleared_idempotently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            make_export(root, [make_step(1, "Cannobio", 46.0, 8.7, 1775210400.0)])
+            state = {"trips": {"t1": {"collection_id": "coll-1", "steps": {"1": {"visit_id": "v1"}}, "media": {}}}}
+            args = make_args(root / "user_data", root / "state.json", state)
+            client = FakeClient()
+            client.visit_details["v1"] = {"id": "v1", "notes": "2026-05-15: text"}
+            p2a.clear_visit_notes(client, args)
+            patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/visits/v1"]
+            self.assertEqual(patches[0][2], {"notes": None})
+            self.assertIsNone(client.visit_details["v1"]["notes"])
+            # idempotent: no second PATCH once the note is empty
+            p2a.clear_visit_notes(client, args)
+            patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/visits/v1"]
+            self.assertEqual(len(patches), 1)
 
 
 if __name__ == "__main__":

@@ -72,6 +72,8 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
                           Idempotent: re-runs update the existing notes
 --drop-story-notes        do not import; delete the per-day story notes created by
                           --story-notes
+--clear-visit-notes       do not import; clear the notes of all imported visits (once
+                          the per-day story notes exist, the visit notes are redundant)
 --export-timeline         do not import; write a chronological overview of the imported
                           trips (date, place, photos, visit notes) to a self-contained
                           HTML file and print a plain-text version to stdout (read-only)
@@ -145,7 +147,9 @@ by unprefixed lines instead of repeating `Cannobio:` on every line.
 python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --story-notes
 ```
 
-Open the trip in the web UI → **Story** tab. The mode also enables the collection's
+Open the trip in the web UI → **Story** tab. Once the day notes are in place, the visit notes
+are redundant — `--clear-visit-notes` empties them (the text then lives only in the day notes).
+The mode also enables the collection's
 `story_groups.note_text` flag via the API — in the Story settings the note text is hidden by
 default and would otherwise not render. Re-running updates the existing notes in place
 (state key `story_notes`); `--drop-story-notes` removes them again. The visit notes stay untouched
