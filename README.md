@@ -64,6 +64,10 @@ python3 polarsteps2adventurelog.py --export-dir polarsteps-export/user_data
                           repair mode: post each step's text as a day-related plan comment on
                           its day-plan entry, clear location descriptions, and strip step texts
                           from visit notes
+--sync-location-descriptions
+                          (re)build each location's description from its dated step texts —
+                          the story tab shows places with their description, not comments
+                          (also runs automatically at the end of an import)
 --no-dedupe               during import, always create a new location per step
 --dry-run                 print the planned API calls without writing anything
 --state-file PATH         state file for idempotent re-runs
@@ -103,7 +107,13 @@ POST /api/collections/{id}/comments/  {"thread": "plan", "placement": "<item uui
 ```
 
 For data imported before this behaviour, run the repair mode (idempotent, `--dry-run`
-supported):
+supported). Complementary to the day comments, `--sync-location-descriptions` puts each
+place's dated step texts into the location description — that is what the trip's
+**story tab** shows per place (with photos), since comments are not rendered there:
+
+```bash
+python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --sync-location-descriptions
+```
 
 ```bash
 python3 polarsteps2adventurelog.py --export-dir user_data --url ... --api-key ... --move-notes-to-day-comments

@@ -430,5 +430,42 @@ class MoveNotesToDayCommentsTest(unittest.TestCase):
             self.assertEqual(len(client.posts("/comments/")), 1)
 
 
+class SyncLocationDescriptionsTest(unittest.TestCase):
+    def test_description_is_dated_step_texts_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            day = 86400
+            base = 1775210400.0
+            steps = [
+                make_step(1, "Cannobio", 46.07, 8.69, base, desc="Tag 1"),
+                make_step(2, "Cannobio", 46.07, 8.69, base + day, desc="Tag 2"),
+            ]
+            make_export(root, steps)
+            state = {
+                "trips": {
+                    "t1": {
+                        "collection_id": "coll-1",
+                        "steps": {
+                            "1": {"location_id": "loc-a", "visit_id": "visit-1"},
+                            "2": {"location_id": "loc-a", "visit_id": "visit-2"},
+                        },
+                        "media": {},
+                    }
+                }
+            }
+            args = make_args(root / "user_data", root / "state.json", state)
+            client = FakeClient()
+            client.loc_details = {"loc-a": {"id": "loc-a", "name": "Cannobio", "description": ""}}
+            p2a.sync_location_descriptions(client, args)
+            patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/locations/loc-a"]
+            self.assertEqual(len(patches), 1)
+            self.assertEqual(patches[0][2]["description"], "2026-04-03: Tag 1\n\n2026-04-04: Tag 2")
+            # second run with the description already set -> no PATCH
+            client.loc_details["loc-a"]["description"] = patches[0][2]["description"]
+            p2a.sync_location_descriptions(client, args)
+            patches = [c for c in client.calls if c[0] == "PATCH" and c[1] == "/api/locations/loc-a"]
+            self.assertEqual(len(patches), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

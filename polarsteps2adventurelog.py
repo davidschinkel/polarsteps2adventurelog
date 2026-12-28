@@ -836,6 +836,44 @@ def move_notes_to_day_comments(client, args):
     print("move-notes done.")
 
 
+def sync_location_descriptions(client, args):
+    """Set each location's description to its dated step texts.
+
+    The story tab shows locations with their description (comments are not rendered
+    there), so the readable per-place overview lives in the description. Day-level
+    comments stay in the plan thread. Multi-day stays / repeat visits are joined
+    with their date. Idempotent: only PATCHes when the text differs.
+    """
+    state = args._state
+    merges = state.get("merges", {})
+    per_loc = {}
+    for trip_dir, tstate in state.get("trips", {}).items():
+        trip_path = os.path.join(args.export_dir, "trip", trip_dir, "trip.json")
+        if not os.path.isfile(trip_path):
+            continue
+        trip = load_json(trip_path)
+        tz = ZoneInfo(trip.get("timezone_id") or "UTC")
+        for step in trip["all_steps"]:
+            desc = (step.get("description") or "").strip()
+            entry = tstate["steps"].get(str(step["id"]))
+            if not desc or not entry:
+                continue
+            loc_id = merges.get(entry["location_id"], entry["location_id"])
+            date = epoch_to_local(step["start_time"], tz).date().isoformat() if step.get("start_time") else "?"
+            per_loc.setdefault(loc_id, []).append((date, desc))
+
+    for loc_id, entries in sorted(per_loc.items()):
+        text = "\n\n".join(f"{d}: {t}" for d, t in sorted(entries))
+        if args.dry_run:
+            print(f"  [dry-run] location {loc_id} description <- {len(entries)} dated step text(s)")
+            continue
+        current = (client.request("GET", f"/api/locations/{loc_id}") or {}).get("description") or ""
+        if current.strip() != text:
+            client.request("PATCH", f"/api/locations/{loc_id}", json_body={"description": text})
+            print(f"  location {loc_id}: description set from {len(entries)} step text(s)")
+    print("location descriptions synced.")
+
+
 def main():
     p = argparse.ArgumentParser(description="Import a Polarsteps user_data export into AdventureLog via the REST API.")
     p.add_argument("--export-dir", required=True, help="polarsteps user_data folder (contains trip/ and user/)")
@@ -890,6 +928,12 @@ def main():
         "notes into day-related plan comments on each step's day-plan entry, and clear "
         "the location descriptions",
     )
+    p.add_argument(
+        "--sync-location-descriptions",
+        action="store_true",
+        help="do not import; (re)build each location's description from its dated step "
+        "texts — the story tab shows places with their description, not comments",
+    )
     p.add_argument("--dry-run", action="store_true", help="print planned API calls without sending writes")
     p.add_argument(
         "--state-file",
@@ -929,6 +973,10 @@ def main():
         move_notes_to_day_comments(client, args)
         return
 
+    if args.sync_location_descriptions:
+        sync_location_descriptions(client, args)
+        return
+
     trips = find_trips(args.export_dir)
     if args.trips:
         wanted = set(args.trips)
@@ -940,6 +988,9 @@ def main():
         media_path = os.path.join(args.export_dir, "trip", trip_dir, "media.json")
         media = load_json(media_path).get("media", []) if os.path.isfile(media_path) else []
         import_trip(client, args.export_dir, trip_dir, trip, media, args, args._state)
+
+    if not args.dry_run:
+        sync_location_descriptions(client, args)
 
     print("done.")
 
